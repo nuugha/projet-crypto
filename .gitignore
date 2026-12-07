@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+*.key
+.coverage
+htmlcov/
+secrets/*
+!secrets/.gitkeep
+artifacts/*
+!artifacts/.gitkeep
+
+*.egg-info/
