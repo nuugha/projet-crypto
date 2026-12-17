@@ -1,0 +1,6 @@
+configuration,cle_publique,signature,surcout_sans_certificat,surcout_avec_certificat
+ED25519,32,64,112,
+MLDSA44,1312,2420,2468,
+MLDSA65,1952,3309,3357,
+HYB_ED_MLDSA44,1344,2484,2534,6377
+HYB_ED_MLDSA65,1984,3373,3423,8795

@@ -1,0 +1,6 @@
+configuration,runs,mediane_ms,p95_ms,rapport_ed25519,mention
+ED25519,500,0.2076,0.2851,1.00,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
+MLDSA44,500,10.7972,21.6382,52.01,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
+MLDSA65,500,20.7110,38.0258,99.76,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
+HYB_ED_MLDSA44,500,13.3612,17.3905,64.36,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
+HYB_ED_MLDSA65,500,30.9709,45.0457,149.19,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"

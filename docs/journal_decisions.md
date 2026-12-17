@@ -17,6 +17,10 @@ Une ligne par décision, datée. Les décisions qui changent une interface (form
 - 2026-12-17 — Étape 6 : avec `--root-pub`, si `ed.pub` ou `ml.pub` est absent, la clé lue vaut b"". Le refus E_CERT tombe alors à l'étape (3) de boot(), ce qui préserve l'ordre E_FORMAT, E_ALG, E_CERT. `--pubkey` est ignoré quand `--root-pub` est donné : les clés de signature viennent du certificat.
 - 2026-12-17 — Étape 6 : les tests T19 à T24 créent leurs fixtures de session dans chaque fichier (une racine et une clé de signature par fichier de test, pas par session), pour ne pas modifier conftest.py, qui appartient à l'étape 4.
 
+- 2026-12-17 — Étape 7 : bench/sizes.py mesure sur de vraies images de 1000 octets de contenu ; le surcoût avec certificat utilise une racine du même niveau (44 ou 65). bench/budget.py réutilise `sizes.measure_sizes()` (import `from sizes import ...`, valable quand on lance `python bench/budget.py`).
+- 2026-12-17 — Étape 7 : critère flash appliqué au pied de la lettre du prompt : clé publique de la configuration + surcoût d'image (avec certificat pour l'hybride) <= 16 Ko (1/8 d'un emplacement de 128 Ko). Constantes en tête de budget.py.
+- 2026-12-17 — Étape 7 : bench/sources.csv est lu strictement : en-tête exact exigé ; une valeur sans source_url, illisible ou négative est ignorée ; une configuration inconnue ou présente sur plusieurs lignes est écartée avec un avertissement ; dans ces cas la cellule vaut « à confirmer » et la source « aucune ». Le temps est affiché sans verdict (seuil non fixé).
+
 ## Limites à reporter dans le rapport
 
 - Ordre d'installation : le slot est écrit, puis le compteur. Un crash entre les deux laisse le nouveau firmware installé avec l'ancien compteur ; une image de version supérieure à l'ancien compteur (dont la même) peut alors être réinstallée. Le retour sous l'ancien compteur reste impossible.
@@ -31,6 +35,9 @@ Une ligne par décision, datée. Les décisions qui changent une interface (form
 - Séparation certificat / révocation : la racine signe les deux avec la même clé, et seule la longueur exacte du corps imposée par `verify_root_signed` (1353 ou 1993 octets pour un certificat, 10 pour une révocation) empêche de faire passer l'un pour l'autre. Piste de durcissement : un préfixe de domaine signé (par exemple `b"SBPQ-CERT"` et `b"SBPQ-REVOKE"`) en tête de chaque corps.
 - État illisible : `boot()` lève ValueError au lieu de retourner un refus, et ce dès l'étape (3) en mode racine, où l'état est lu pour min_epoch. Rien n'est installé ; la ligne de commande affiche `REFUS : état de l'objet illisible (...)` avec le code 1, mais un appelant Python (par exemple `key_leak.run()`) doit attraper l'exception lui-même.
 - La clé privée racine est stockée en clair dans `secrets/root44/` : la simulation ne reproduit pas une racine réellement hors ligne (HSM, machine isolée).
+
+- Temps PC : Ed25519 passe par `cryptography` (OpenSSL, code C) alors que ML-DSA est en Python pur ; le rapport ML-DSA / Ed25519 mesuré (environ 70 à 110 fois) exagère donc l'écart réel. Les valeurs absolues dépendent de la machine (premier relevé : 13,9 ms pour ML-DSA-44 et 21,3 ms pour ML-DSA-65, contre 4,5 et 7,3 ms dans le cahier).
+- Budget RAM : le verdict compare la RAM de vérification relevée à 64 Ko sans compter le reste du bootloader (pile, tampon SHA-256 en flux) ; pour les hybrides, pqm4 ne publie pas de ligne combinée : la valeur à saisir dans sources.csv (somme ou maximum Ed25519 + ML-DSA) est un choix à justifier dans le rapport.
 
 ## À faire à l'étape 8
 

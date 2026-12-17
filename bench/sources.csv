@@ -1,0 +1,3 @@
+configuration,ram_octets,temps_ms,source_url
+MLDSA44,12644,,https://github.com/mupq/pqm4/blob/master/benchmarks.md
+MLDSA65,15149,,https://github.com/mupq/pqm4/blob/master/benchmarks.md
