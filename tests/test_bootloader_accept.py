@@ -171,6 +171,8 @@ def test_cli_signer_and_bootloader_end_to_end(
             str(state_file),
             "--slot",
             str(slot_file),
+            "--policy",
+            "any",
         ]
     )
     out_refus = capsys.readouterr().out
@@ -180,6 +182,47 @@ def test_cli_signer_and_bootloader_end_to_end(
     wrong_pk_dir = tmp_path / "wrong_pk"
     wrong_pk_dir.mkdir()
     (wrong_pk_dir / "signing.pub").write_bytes(b"short-key")
-    ok_sig, code_sig, _ = boot(img_v3.read_bytes(), b"short-key", state_file, slot_file)
+    ok_sig, code_sig, _ = boot(
+        img_v3.read_bytes(), b"short-key", state_file, slot_file, policy="any"
+    )
     assert ok_sig is False
     assert code_sig == E_SIG
+
+
+def test_cli_unreadable_state_refused_without_e_format(
+    tmp_path: Path,
+    single_alg_keys: dict[int, tuple[bytes, bytes]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Un état JSON illisible donne un refus (code 1) sans code E_* et sans installation."""
+    pk, sk = single_alg_keys[ED25519]
+    key_dir = tmp_path / "ed25519"
+    key_dir.mkdir()
+    (key_dir / "signing.pub").write_bytes(pk)
+    img_file = tmp_path / "img.bin"
+    img_file.write_bytes(sign_image(b"fw-etat-illisible", version=1, alg=ED25519, sk=sk))
+    state_file = tmp_path / "device_state.json"
+    state_file.write_text("{bad json", encoding="utf-8")
+    slot_file = tmp_path / "slot.bin"
+
+    capsys.readouterr()
+    rc = bootloader.main(
+        [
+            "--image",
+            str(img_file),
+            "--pubkey",
+            str(key_dir),
+            "--state",
+            str(state_file),
+            "--slot",
+            str(slot_file),
+            "--policy",
+            "any",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "REFUS :" in out
+    assert "E_FORMAT" not in out
+    assert not slot_file.exists()
+    assert state_file.read_text(encoding="utf-8") == "{bad json"

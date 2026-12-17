@@ -12,8 +12,11 @@ from secureboot_pq.crypto import ED25519 as SCHEME_ED25519
 from secureboot_pq.crypto import MLDSA44 as SCHEME_MLDSA44
 from secureboot_pq.crypto import MLDSA65 as SCHEME_MLDSA65
 from secureboot_pq.crypto import SignatureScheme
+from secureboot_pq.crypto.hybrid import sign_hybrid
 from secureboot_pq.image_format import (
     ED25519,
+    HYB_ED_MLDSA44,
+    HYB_ED_MLDSA65,
     MLDSA44,
     MLDSA65,
     pack_header,
@@ -26,6 +29,8 @@ ALG_NAME_TO_ID: dict[str, int] = {
     "ED25519": ED25519,
     "MLDSA44": MLDSA44,
     "MLDSA65": MLDSA65,
+    "HYB_ED_MLDSA44": HYB_ED_MLDSA44,
+    "HYB_ED_MLDSA65": HYB_ED_MLDSA65,
 }
 
 ALG_ID_TO_SCHEME: dict[int, SignatureScheme] = {
@@ -34,17 +39,43 @@ ALG_ID_TO_SCHEME: dict[int, SignatureScheme] = {
     MLDSA65: SCHEME_MLDSA65,
 }
 
+HYB_ALG_ID_TO_ML_SCHEME: dict[int, SignatureScheme] = {
+    HYB_ED_MLDSA44: SCHEME_MLDSA44,
+    HYB_ED_MLDSA65: SCHEME_MLDSA65,
+}
 
-def sign_image(firmware: bytes, version: int, alg: int, sk: bytes) -> bytes:
-    """Construit l'en-tête de 46 octets, le signe avec sk et retourne l'image assemblée."""
-    if alg not in ALG_ID_TO_SCHEME:
-        raise ValueError(
-            f"Algorithme non pris en charge par sign_image à cette étape : {alg}."
-        )
-    scheme = ALG_ID_TO_SCHEME[alg]
+
+def sign_image(
+    firmware: bytes,
+    version: int,
+    alg: int,
+    sk: bytes | tuple[bytes, bytes],
+) -> bytes:
+    """Construit l'en-tête de 46 octets, le signe (simple ou hybride) et retourne l'image."""
     header = pack_header(alg=alg, version=version, payload=firmware, fmt=1)
-    signature = scheme.sign(sk, header)
-    return pack_image(header, firmware, [signature])
+
+    if alg in ALG_ID_TO_SCHEME:
+        if not isinstance(sk, (bytes, bytearray)):
+            raise TypeError("sk doit être de type bytes pour un algorithme simple.")
+        scheme = ALG_ID_TO_SCHEME[alg]
+        sigs = [scheme.sign(bytes(sk), header)]
+        return pack_image(header, firmware, sigs)
+
+    if alg in HYB_ALG_ID_TO_ML_SCHEME:
+        if not isinstance(sk, (tuple, list)) or len(sk) != 2:
+            raise TypeError(
+                "sk doit être un couple (sk_ed, sk_ml) pour un algorithme hybride."
+            )
+        sk_ed, sk_ml = sk[0], sk[1]
+        if not isinstance(sk_ed, (bytes, bytearray)) or not isinstance(
+            sk_ml, (bytes, bytearray)
+        ):
+            raise TypeError("sk_ed et sk_ml doivent être de type bytes.")
+        ml_scheme = HYB_ALG_ID_TO_ML_SCHEME[alg]
+        sigs = sign_hybrid(bytes(sk_ed), bytes(sk_ml), header, ml_scheme)
+        return pack_image(header, firmware, sigs)
+
+    raise ValueError(f"Algorithme non pris en charge : {alg}.")
 
 
 def _load_last_published_version(published_path: Path) -> int | None:
@@ -85,13 +116,34 @@ def _save_last_published_version(published_path: Path, version: int) -> None:
 
 
 def _cmd_keygen(alg_name: str, out_dir: Path) -> int:
-    """Génère une paire de clés et l'écrit dans <out_dir>/<alg>/signing.{key,pub}."""
+    """Génère les clés (simple ou hybride) dans <out_dir>/<alg>/."""
     alg_id = ALG_NAME_TO_ID[alg_name]
-    scheme = ALG_ID_TO_SCHEME[alg_id]
-    pk, sk = scheme.keygen()
-
     target_dir = out_dir / alg_name.lower()
     target_dir.mkdir(parents=True, exist_ok=True)
+
+    if alg_id in HYB_ALG_ID_TO_ML_SCHEME:
+        ml_scheme = HYB_ALG_ID_TO_ML_SCHEME[alg_id]
+        pk_ed, sk_ed = SCHEME_ED25519.keygen()
+        pk_ml, sk_ml = ml_scheme.keygen()
+
+        ed_sk_path = target_dir / "ed.key"
+        ed_pk_path = target_dir / "ed.pub"
+        ml_sk_path = target_dir / "ml.key"
+        ml_pk_path = target_dir / "ml.pub"
+
+        ed_sk_path.write_bytes(sk_ed)
+        ed_pk_path.write_bytes(pk_ed)
+        ml_sk_path.write_bytes(sk_ml)
+        ml_pk_path.write_bytes(pk_ml)
+
+        print(f"Clé privée Ed25519 : {ed_sk_path}")
+        print(f"Clé publique Ed25519 : {ed_pk_path}")
+        print(f"Clé privée ML-DSA : {ml_sk_path}")
+        print(f"Clé publique ML-DSA : {ml_pk_path}")
+        return 0
+
+    scheme = ALG_ID_TO_SCHEME[alg_id]
+    pk, sk = scheme.keygen()
     sk_path = target_dir / "signing.key"
     pk_path = target_dir / "signing.pub"
 
@@ -126,11 +178,6 @@ def _cmd_sign(
         print(f"Erreur : fichier firmware introuvable : {firmware_path}", file=sys.stderr)
         return 1
 
-    sk_path = key_dir / "signing.key"
-    if not sk_path.is_file():
-        print(f"Erreur : clé privée introuvable : {sk_path}", file=sys.stderr)
-        return 1
-
     try:
         last_version = _load_last_published_version(resolved_published_path)
     except ValueError as exc:
@@ -144,10 +191,26 @@ def _cmd_sign(
         )
         return 1
 
-    firmware = firmware_path.read_bytes()
-    sk = sk_path.read_bytes()
     alg_id = ALG_NAME_TO_ID[alg_name]
+    sk: bytes | tuple[bytes, bytes]
+    if alg_id in HYB_ALG_ID_TO_ML_SCHEME:
+        ed_sk_path = key_dir / "ed.key"
+        ml_sk_path = key_dir / "ml.key"
+        if not ed_sk_path.is_file() or not ml_sk_path.is_file():
+            print(
+                f"Erreur : clés privées hybrides introuvables dans {key_dir} (ed.key et ml.key attendus).",
+                file=sys.stderr,
+            )
+            return 1
+        sk = (ed_sk_path.read_bytes(), ml_sk_path.read_bytes())
+    else:
+        sk_path = key_dir / "signing.key"
+        if not sk_path.is_file():
+            print(f"Erreur : clé privée introuvable : {sk_path}", file=sys.stderr)
+            return 1
+        sk = sk_path.read_bytes()
 
+    firmware = firmware_path.read_bytes()
     try:
         image_blob = sign_image(firmware=firmware, version=version, alg=alg_id, sk=sk)
     except (ValueError, TypeError) as exc:
@@ -196,7 +259,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--key",
         required=True,
         type=Path,
-        help="Dossier contenant signing.key.",
+        help="Dossier contenant signing.key (ou ed.key et ml.key).",
     )
     sign_parser.add_argument("--out", required=True, type=Path, help="Fichier image de sortie.")
     return parser

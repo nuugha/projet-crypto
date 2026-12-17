@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import sys
 import tempfile
 from typing import Sequence
 
@@ -12,6 +11,7 @@ from secureboot_pq.crypto import ED25519 as SCHEME_ED25519
 from secureboot_pq.crypto import MLDSA44 as SCHEME_MLDSA44
 from secureboot_pq.crypto import MLDSA65 as SCHEME_MLDSA65
 from secureboot_pq.crypto import SignatureScheme
+from secureboot_pq.crypto.hybrid import verify_hybrid
 from secureboot_pq.device_state import (
     DEFAULT_STATE_PATH,
     DeviceState,
@@ -30,6 +30,8 @@ from secureboot_pq.errors import (
 from secureboot_pq.image_format import (
     ED25519,
     FMT_WITH_CERT,
+    HYB_ED_MLDSA44,
+    HYB_ED_MLDSA65,
     MLDSA44,
     MLDSA65,
     unpack_image,
@@ -41,6 +43,11 @@ SINGLE_SCHEMES: dict[int, SignatureScheme] = {
     ED25519: SCHEME_ED25519,
     MLDSA44: SCHEME_MLDSA44,
     MLDSA65: SCHEME_MLDSA65,
+}
+
+HYBRID_ML_SCHEMES: dict[int, SignatureScheme] = {
+    HYB_ED_MLDSA44: SCHEME_MLDSA44,
+    HYB_ED_MLDSA65: SCHEME_MLDSA65,
 }
 
 
@@ -64,12 +71,102 @@ def _write_slot_atomic(slot_path: Path, payload: bytes) -> None:
         raise
 
 
+def _verify_single_signature(
+    alg: int,
+    pk: bytes | tuple[bytes, bytes] | None,
+    header: bytes,
+    sigs: list[bytes],
+) -> tuple[bool, str]:
+    """Vérifie une signature unique sur l'en-tête pour ED25519, MLDSA44 ou MLDSA65."""
+    scheme = SINGLE_SCHEMES[alg]
+    if len(sigs) != 1:
+        return (
+            False,
+            f"Nombre de signatures invalide pour {scheme.name} : {len(sigs)} (attendu : 1).",
+        )
+    if pk is None:
+        return (
+            False,
+            f"Clé publique {scheme.name} absente (signing.pub attendu).",
+        )
+    if not isinstance(pk, (bytes, bytearray)) or len(pk) != scheme.pk_size:
+        got_pk_len = len(pk) if isinstance(pk, (bytes, bytearray)) else type(pk).__name__
+        return (
+            False,
+            f"Taille de clé publique invalide pour {scheme.name} : {got_pk_len} (attendu : {scheme.pk_size}).",
+        )
+    sig = sigs[0]
+    if len(sig) != scheme.sig_size:
+        return (
+            False,
+            f"Taille de signature invalide pour {scheme.name} : {len(sig)} (attendu : {scheme.sig_size}).",
+        )
+    if not scheme.verify(bytes(pk), header, sig):
+        return (
+            False,
+            f"Signature {scheme.name} invalide sur l'en-tête de 46 octets.",
+        )
+    return True, ""
+
+
+def _verify_hybrid_signatures(
+    alg: int,
+    pk: bytes | tuple[bytes, bytes] | None,
+    header: bytes,
+    sigs: list[bytes],
+) -> tuple[bool, str]:
+    """Vérifie les deux signatures (Ed25519 puis ML-DSA) sur l'en-tête de 46 octets."""
+    ml_scheme = HYBRID_ML_SCHEMES[alg]
+    if pk is None:
+        return (
+            False,
+            "Clés publiques hybrides introuvables (ed.pub et ml.pub attendus).",
+        )
+    if not isinstance(pk, (tuple, list)) or len(pk) != 2:
+        return (
+            False,
+            "Clés publiques hybrides attendues sous la forme (pk_ed, pk_ml).",
+        )
+    pk_ed, pk_ml = pk[0], pk[1]
+    if not isinstance(pk_ed, (bytes, bytearray)) or len(pk_ed) != SCHEME_ED25519.pk_size:
+        return (
+            False,
+            f"Taille de clé publique Ed25519 invalide (attendu : {SCHEME_ED25519.pk_size}).",
+        )
+    if not isinstance(pk_ml, (bytes, bytearray)) or len(pk_ml) != ml_scheme.pk_size:
+        return (
+            False,
+            f"Taille de clé publique {ml_scheme.name} invalide (attendu : {ml_scheme.pk_size}).",
+        )
+    if len(sigs) != 2:
+        return (
+            False,
+            f"Nombre de signatures invalide en mode hybride : {len(sigs)} (attendu : 2).",
+        )
+    if len(sigs[0]) != SCHEME_ED25519.sig_size:
+        return (
+            False,
+            f"Taille de la 1re signature invalide : {len(sigs[0])} (attendu : {SCHEME_ED25519.sig_size} pour Ed25519).",
+        )
+    if len(sigs[1]) != ml_scheme.sig_size:
+        return (
+            False,
+            f"Taille de la 2e signature invalide : {len(sigs[1])} (attendu : {ml_scheme.sig_size} pour {ml_scheme.name}).",
+        )
+    if not verify_hybrid(bytes(pk_ed), bytes(pk_ml), header, sigs, ml_scheme):
+        return (
+            False,
+            f"Double signature hybride Ed25519 + {ml_scheme.name} invalide sur l'en-tête.",
+        )
+    return True, ""
+
+
 def boot(
     blob: bytes,
-    pk: bytes,
+    pk: bytes | tuple[bytes, bytes] | None,
     state_path: str | os.PathLike[str],
     slot_path: str | os.PathLike[str],
-    policy: str = "any",
+    policy: str = "hybrid",
 ) -> tuple[bool, str, str]:
     """Vérifie une image signée et l'installe si toutes les vérifications réussissent."""
     # (1) Analyse stricte du format binaire
@@ -88,19 +185,21 @@ def boot(
 
     # (2) Politique d'algorithme autorisé
     if policy == "hybrid":
-        return (
-            False,
-            E_ALG,
-            "Politique 'hybrid' non encore activée (hybride implémenté à l'étape 5).",
-        )
-    if policy != "any":
+        if alg not in HYBRID_ML_SCHEMES:
+            return (
+                False,
+                E_ALG,
+                f"Algorithme {alg} refusé par la politique 'hybrid' (attendu : 4 ou 5).",
+            )
+    elif policy == "any":
+        if alg not in SINGLE_SCHEMES:
+            return (
+                False,
+                E_ALG,
+                f"Algorithme {alg} non autorisé par la politique 'any' (attendu : 1, 2 ou 3).",
+            )
+    else:
         return False, E_ALG, f"Politique inconnue : {policy!r}."
-    if alg not in SINGLE_SCHEMES:
-        return (
-            False,
-            E_ALG,
-            f"Algorithme {alg} non autorisé par la politique 'any' (attendu : 1, 2 ou 3).",
-        )
 
     # (3) Certificat non pris en charge avant l'étape 6
     if fmt == FMT_WITH_CERT or parsed["cert"] is not None:
@@ -110,34 +209,13 @@ def boot(
             "Image avec certificat (fmt=2) non prise en charge à cette étape.",
         )
 
-    # (4) Signature unique de la taille attendue, valide sur l'en-tête de 46 octets
-    scheme = SINGLE_SCHEMES[alg]
-    if len(sigs) != 1:
-        return (
-            False,
-            E_SIG,
-            f"Nombre de signatures invalide pour {scheme.name} : {len(sigs)} (attendu : 1).",
-        )
-    if not isinstance(pk, (bytes, bytearray)) or len(pk) != scheme.pk_size:
-        got_pk_len = len(pk) if isinstance(pk, (bytes, bytearray)) else type(pk).__name__
-        return (
-            False,
-            E_SIG,
-            f"Taille de clé publique invalide pour {scheme.name} : {got_pk_len} (attendu : {scheme.pk_size}).",
-        )
-    sig = sigs[0]
-    if len(sig) != scheme.sig_size:
-        return (
-            False,
-            E_SIG,
-            f"Taille de signature invalide pour {scheme.name} : {len(sig)} (attendu : {scheme.sig_size}).",
-        )
-    if not scheme.verify(bytes(pk), header, sig):
-        return (
-            False,
-            E_SIG,
-            f"Signature {scheme.name} invalide sur l'en-tête de 46 octets.",
-        )
+    # (4) Signature(s) sur l'en-tête de 46 octets
+    if alg in HYBRID_ML_SCHEMES:
+        sig_ok, sig_msg = _verify_hybrid_signatures(alg, pk, header, sigs)
+    else:
+        sig_ok, sig_msg = _verify_single_signature(alg, pk, header, sigs)
+    if not sig_ok:
+        return False, E_SIG, sig_msg
 
     # (5) Vérification de l'empreinte SHA-256 du contenu
     actual_sha256 = hashlib.sha256(payload).digest()
@@ -174,7 +252,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--pubkey",
         required=True,
         type=Path,
-        help="Dossier contenant signing.pub.",
+        help="Dossier contenant ed.pub/ml.pub (hybrid) ou signing.pub (any).",
     )
     parser.add_argument(
         "--state",
@@ -190,9 +268,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--policy",
-        default="any",
+        default="hybrid",
         choices=("any", "hybrid"),
-        help="Politique d'algorithme accepté.",
+        help="Politique d'algorithme accepté (défaut : hybrid).",
     )
     return parser
 
@@ -206,13 +284,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"REFUS {E_FORMAT} : fichier image introuvable ({args.image}).")
         return 1
 
-    pk_path = args.pubkey / "signing.pub"
-    if not pk_path.is_file():
-        print(f"REFUS {E_SIG} : clé publique introuvable ({pk_path}).")
-        return 1
+    pk: bytes | tuple[bytes, bytes] | None = None
+    if args.policy == "hybrid":
+        ed_pub_path = args.pubkey / "ed.pub"
+        ml_pub_path = args.pubkey / "ml.pub"
+        if ed_pub_path.is_file() and ml_pub_path.is_file():
+            pk = (ed_pub_path.read_bytes(), ml_pub_path.read_bytes())
+    else:
+        pk_path = args.pubkey / "signing.pub"
+        if pk_path.is_file():
+            pk = pk_path.read_bytes()
 
     blob = args.image.read_bytes()
-    pk = pk_path.read_bytes()
 
     try:
         ok, code, message = boot(
@@ -223,7 +306,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             policy=args.policy,
         )
     except ValueError as exc:
-        print(f"REFUS {E_FORMAT} : état de l'objet invalide ({exc}).")
+        print(f"REFUS : état de l'objet illisible ({exc}).")
         return 1
 
     if ok:
