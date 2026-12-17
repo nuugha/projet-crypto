@@ -23,10 +23,14 @@ from secureboot_pq.errors import (
     E_CERT,
     E_FORMAT,
     E_HASH,
+    E_REVOKED,
     E_SIG,
     E_VERSION,
     FormatError,
+    RefusError,
 )
+from secureboot_pq.keys.certificate import verify_certificate
+from secureboot_pq.keys.revocation import apply_revocation
 from secureboot_pq.image_format import (
     ED25519,
     FMT_WITH_CERT,
@@ -167,8 +171,13 @@ def boot(
     state_path: str | os.PathLike[str],
     slot_path: str | os.PathLike[str],
     policy: str = "hybrid",
+    root_pk: tuple[bytes, bytes] | None = None,
 ) -> tuple[bool, str, str]:
-    """Vérifie une image signée et l'installe si toutes les vérifications réussissent."""
+    """Vérifie une image signée et l'installe si toutes les vérifications réussissent.
+
+    Avec root_pk (pk_ed, pk_ml de la racine), un certificat fmt=2 est exigé et les
+    signatures de l'image sont vérifiées avec les clés du certificat, pas avec pk.
+    """
     # (1) Analyse stricte du format binaire
     try:
         parsed = unpack_image(blob)
@@ -201,13 +210,38 @@ def boot(
     else:
         return False, E_ALG, f"Politique inconnue : {policy!r}."
 
-    # (3) Certificat non pris en charge avant l'étape 6
-    if fmt == FMT_WITH_CERT or parsed["cert"] is not None:
-        return (
-            False,
-            E_CERT,
-            "Image avec certificat (fmt=2) non prise en charge à cette étape.",
-        )
+    # (3) Certificat : chaîne racine -> certificat -> clés de signature
+    state: DeviceState | None = None
+    if root_pk is None:
+        if fmt == FMT_WITH_CERT or parsed["cert"] is not None:
+            return (
+                False,
+                E_CERT,
+                "Image avec certificat (fmt=2) refusée : aucune clé publique racine configurée.",
+            )
+    else:
+        if fmt != FMT_WITH_CERT or parsed["cert"] is None:
+            return False, E_CERT, "Certificat requis (fmt=2) : image fmt=1 refusée."
+        if not isinstance(root_pk, (tuple, list)) or len(root_pk) != 2:
+            return False, E_CERT, "Clé publique racine attendue sous la forme (pk_ed, pk_ml)."
+        try:
+            cert_info = verify_certificate(parsed["cert"], root_pk[0], root_pk[1])
+        except RefusError as exc:
+            return False, E_CERT, exc.message
+        if cert_info["alg"] != alg:
+            return (
+                False,
+                E_CERT,
+                f"alg du certificat ({cert_info['alg']}) différent de l'alg de l'en-tête ({alg}).",
+            )
+        state = load_state(state_path)
+        if cert_info["epoch"] < state.min_epoch:
+            return (
+                False,
+                E_REVOKED,
+                f"Epoch du certificat ({cert_info['epoch']}) inférieur à min_epoch ({state.min_epoch}).",
+            )
+        pk = (cert_info["pk_ed"], cert_info["pk_ml"])
 
     # (4) Signature(s) sur l'en-tête de 46 octets
     if alg in HYBRID_ML_SCHEMES:
@@ -227,7 +261,8 @@ def boot(
         )
 
     # (6) Compteur anti-retour monotone
-    state = load_state(state_path)
+    if state is None:
+        state = load_state(state_path)
     if version <= state.version:
         return (
             False,
@@ -241,18 +276,55 @@ def boot(
     return True, "", f"v{version}"
 
 
+def _read_or_empty(path: Path) -> bytes:
+    """Lit un fichier de clé publique, ou retourne b"" s'il est absent."""
+    return path.read_bytes() if path.is_file() else b""
+
+
+def _cli_apply_revocation(
+    revocation_path: Path,
+    root_pk: tuple[bytes, bytes],
+    state_path: Path,
+) -> int:
+    """Applique un message de révocation et affiche le résultat (code 0 ou 1)."""
+    if not revocation_path.is_file():
+        print(f"REFUS {E_CERT} : fichier de révocation introuvable ({revocation_path}).")
+        return 1
+    try:
+        new_min_epoch = apply_revocation(
+            revocation_path.read_bytes(), root_pk[0], root_pk[1], state_path
+        )
+    except RefusError as exc:
+        print(f"REFUS {exc.code} : {exc.message}")
+        return 1
+    except ValueError as exc:
+        print(f"REFUS : état de l'objet illisible ({exc}).")
+        return 1
+    print(f"RÉVOCATION APPLIQUÉE min_epoch={new_min_epoch}")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Construit l'analyseur d'arguments CLI pour bootloader.py."""
     parser = argparse.ArgumentParser(
         prog="python -m secureboot_pq.bootloader",
         description="Chargeur SecureBoot-PQ côté objet.",
     )
-    parser.add_argument("--image", required=True, type=Path, help="Chemin vers l'image signée.")
+    parser.add_argument("--image", type=Path, help="Chemin vers l'image signée.")
     parser.add_argument(
         "--pubkey",
-        required=True,
         type=Path,
-        help="Dossier contenant ed.pub/ml.pub (hybrid) ou signing.pub (any).",
+        help="Dossier contenant ed.pub/ml.pub (hybrid) ou signing.pub (any) ; obligatoire sans --root-pub.",
+    )
+    parser.add_argument(
+        "--root-pub",
+        type=Path,
+        help="Dossier de la clé publique racine (ed.pub, ml.pub) : certificat fmt=2 exigé.",
+    )
+    parser.add_argument(
+        "--apply-revocation",
+        type=Path,
+        help="Message de révocation à appliquer à l'état (avec --root-pub, sans --image).",
     )
     parser.add_argument(
         "--state",
@@ -280,12 +352,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    root_pk: tuple[bytes, bytes] | None = None
+    if args.root_pub is not None:
+        # Fichier absent : clé vide, refusée par verify_certificate (E_CERT) dans l'ordre de boot().
+        root_pk = (
+            _read_or_empty(args.root_pub / "ed.pub"),
+            _read_or_empty(args.root_pub / "ml.pub"),
+        )
+
+    if args.apply_revocation is not None:
+        if root_pk is None or args.image is not None:
+            parser.error("--apply-revocation s'utilise avec --root-pub, sans --image.")
+        return _cli_apply_revocation(args.apply_revocation, root_pk, args.state)
+
+    if args.image is None:
+        parser.error("--image est obligatoire (sauf avec --apply-revocation).")
+    if args.pubkey is None and root_pk is None:
+        parser.error("--pubkey est obligatoire sans --root-pub.")
+
     if not args.image.is_file():
         print(f"REFUS {E_FORMAT} : fichier image introuvable ({args.image}).")
         return 1
 
     pk: bytes | tuple[bytes, bytes] | None = None
-    if args.policy == "hybrid":
+    if root_pk is not None:
+        pk = None  # les clés de signature viennent du certificat
+    elif args.policy == "hybrid":
         ed_pub_path = args.pubkey / "ed.pub"
         ml_pub_path = args.pubkey / "ml.pub"
         if ed_pub_path.is_file() and ml_pub_path.is_file():
@@ -304,6 +396,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             state_path=args.state,
             slot_path=args.slot,
             policy=args.policy,
+            root_pk=root_pk,
         )
     except ValueError as exc:
         print(f"REFUS : état de l'objet illisible ({exc}).")

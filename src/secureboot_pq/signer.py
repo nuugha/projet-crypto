@@ -50,16 +50,18 @@ def sign_image(
     version: int,
     alg: int,
     sk: bytes | tuple[bytes, bytes],
+    cert: bytes | None = None,
 ) -> bytes:
-    """Construit l'en-tête de 46 octets, le signe (simple ou hybride) et retourne l'image."""
-    header = pack_header(alg=alg, version=version, payload=firmware, fmt=1)
+    """Construit l'en-tête de 46 octets (fmt 2 si cert), le signe (simple ou hybride) et retourne l'image."""
+    fmt = 1 if cert is None else 2
+    header = pack_header(alg=alg, version=version, payload=firmware, fmt=fmt)
 
     if alg in ALG_ID_TO_SCHEME:
         if not isinstance(sk, (bytes, bytearray)):
             raise TypeError("sk doit être de type bytes pour un algorithme simple.")
         scheme = ALG_ID_TO_SCHEME[alg]
         sigs = [scheme.sign(bytes(sk), header)]
-        return pack_image(header, firmware, sigs)
+        return pack_image(header, firmware, sigs, cert)
 
     if alg in HYB_ALG_ID_TO_ML_SCHEME:
         if not isinstance(sk, (tuple, list)) or len(sk) != 2:
@@ -73,7 +75,7 @@ def sign_image(
             raise TypeError("sk_ed et sk_ml doivent être de type bytes.")
         ml_scheme = HYB_ALG_ID_TO_ML_SCHEME[alg]
         sigs = sign_hybrid(bytes(sk_ed), bytes(sk_ml), header, ml_scheme)
-        return pack_image(header, firmware, sigs)
+        return pack_image(header, firmware, sigs, cert)
 
     raise ValueError(f"Algorithme non pris en charge : {alg}.")
 
@@ -162,8 +164,9 @@ def _cmd_sign(
     key_dir: Path,
     out_path: Path,
     published_path: Path | None = None,
+    cert_path: Path | None = None,
 ) -> int:
-    """Lit le firmware, vérifie la version publiée, signe l'image et la sauvegarde."""
+    """Lit le firmware, vérifie la version publiée, signe l'image (avec certificat éventuel) et la sauvegarde."""
     resolved_published_path = (
         DEFAULT_PUBLISHED_PATH if published_path is None else published_path
     )
@@ -210,9 +213,18 @@ def _cmd_sign(
             return 1
         sk = sk_path.read_bytes()
 
+    cert: bytes | None = None
+    if cert_path is not None:
+        if not cert_path.is_file():
+            print(f"Erreur : certificat introuvable : {cert_path}", file=sys.stderr)
+            return 1
+        cert = cert_path.read_bytes()
+
     firmware = firmware_path.read_bytes()
     try:
-        image_blob = sign_image(firmware=firmware, version=version, alg=alg_id, sk=sk)
+        image_blob = sign_image(
+            firmware=firmware, version=version, alg=alg_id, sk=sk, cert=cert
+        )
     except (ValueError, TypeError) as exc:
         print(f"Erreur lors de la signature : {exc}", file=sys.stderr)
         return 1
@@ -262,6 +274,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Dossier contenant signing.key (ou ed.key et ml.key).",
     )
     sign_parser.add_argument("--out", required=True, type=Path, help="Fichier image de sortie.")
+    sign_parser.add_argument(
+        "--cert",
+        type=Path,
+        default=None,
+        help="Certificat à embarquer : produit une image fmt=2.",
+    )
     return parser
 
 
@@ -272,7 +290,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "keygen":
         return _cmd_keygen(args.alg, args.out)
     if args.command == "sign":
-        return _cmd_sign(args.firmware, args.version, args.alg, args.key, args.out)
+        return _cmd_sign(
+            args.firmware, args.version, args.alg, args.key, args.out, cert_path=args.cert
+        )
     return 1
 
 

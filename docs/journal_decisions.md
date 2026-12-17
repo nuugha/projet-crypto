@@ -12,13 +12,25 @@ Une ligne par décision, datée. Les décisions qui changent une interface (form
 - 2026-12-17 — Étape 6 : un certificat porte toujours `pk_ed` et `pk_ml` ; un certificat dont l'alg n'est pas hybride (1, 2 ou 3) est refusé avec E_CERT.
 - 2026-12-17 — Étape 6 : `attacks/key_leak.py` suit le prompt (firmware malveillant v4 signé par A, refusé avec E_REVOKED après révocation) et non le cahier (section 9 : rejeu du firmware malveillant v3). `run()` retourne les 8 lignes affichées.
 
+- 2026-12-17 — Étape 6 : le niveau ML-DSA de la racine doit être celui de l'alg du certificat (racine 44 pour alg 4, racine 65 pour alg 5). `issue_certificate` lève ValueError sinon, et `verify_certificate` refuse avec E_CERT (refus par défaut d'un cas non prévu).
+- 2026-12-17 — Étape 6 : les signatures racine (certificats et révocations) passent par deux fonctions de `keys/root.py` : `sign_with_root(root_keys, msg)` et `verify_root_signed(blob, body_len, root_pk_ed, root_pk_ml)`. Elles imposent une longueur totale exacte et les tailles 64 puis 2420 ou 3309. `RootKeys(sk_ed, sk_ml, ml_scheme)` porte les clés privées de la racine ; son niveau se déduit de la taille de `ml.pub`.
+- 2026-12-17 — Étape 6 : avec `--root-pub`, si `ed.pub` ou `ml.pub` est absent, la clé lue vaut b"". Le refus E_CERT tombe alors à l'étape (3) de boot(), ce qui préserve l'ordre E_FORMAT, E_ALG, E_CERT. `--pubkey` est ignoré quand `--root-pub` est donné : les clés de signature viennent du certificat.
+- 2026-12-17 — Étape 6 : les tests T19 à T24 créent leurs fixtures de session dans chaque fichier (une racine et une clé de signature par fichier de test, pas par session), pour ne pas modifier conftest.py, qui appartient à l'étape 4.
+
 ## Limites à reporter dans le rapport
 
 - Ordre d'installation : le slot est écrit, puis le compteur. Un crash entre les deux laisse le nouveau firmware installé avec l'ancien compteur ; une image de version supérieure à l'ancien compteur (dont la même) peut alors être réinstallée. Le retour sous l'ancien compteur reste impossible.
-- Écritures non atomiques : l'image signée (`out_path.write_bytes` dans signer.py), le slot du bootloader naïf et les fichiers de clés. Sont atomiques (fichier temporaire puis `os.replace`) : `slot.bin`, l'état de l'objet et `published.json`. Pas de verrou sur `published.json`.
+- Écritures non atomiques : l'image signée (`out_path.write_bytes` dans signer.py), le slot du bootloader naïf, les fichiers de clés (dont ceux de la racine), les certificats et les messages de révocation produits en ligne de commande. Sont atomiques (fichier temporaire puis `os.replace`) : `slot.bin`, l'état de l'objet et `published.json`. Pas de verrou sur `published.json`.
 - Python pur, pas en temps constant (dilithium-py est pédagogique) ; les temps mesurés sur PC sont indicatifs.
 - La révocation ne protège que les objets qui la reçoivent : un objet jamais mis à jour reste exposé.
 - Les tests « alg modifié » (T07 entre algorithmes simples, alg 4 → 5 en hybride) sont refusés par le contrôle de taille de signature ou de clé avant la vérification cryptographique, car les tailles diffèrent d'un algorithme à l'autre. Le refus E_SIG est correct, mais il ne prouve pas à lui seul que la signature couvre le champ alg (ce que prouvent T07 version et sha256).
+
+- Un octet modifié dans le champ alg d'un certificat (4 → 5) est refusé par le contrôle de niveau et de longueur avant la vérification des signatures racine ; les autres zones (key_id, epoch, pk_ed, pk_ml, signatures) prouvent que la signature racine couvre le corps.
+- EF-19 : la chaîne de confiance racine → certificat → image ne s'applique que si l'objet est configuré avec une racine (`root_pk` / `--root-pub`). Sans racine, le bootloader accepte encore une image fmt=1 vérifiée avec `--pubkey` (mode des étapes 4 et 5) et refuse toute image fmt=2 avec E_CERT. Un objet configuré avec une racine refuse toute image fmt=1 (E_CERT) : l'attaquant ne peut pas le ramener au mode sans certificat.
+- `key_id` est informatif : il est couvert par la signature racine (un octet modifié donne E_CERT) et retourné par `verify_certificate`, mais aucune décision du bootloader ne l'utilise. La révocation se fait par epoch, pas par clé : relever min_epoch révoque d'un coup toutes les clés d'epoch inférieur.
+- Séparation certificat / révocation : la racine signe les deux avec la même clé, et seule la longueur exacte du corps imposée par `verify_root_signed` (1353 ou 1993 octets pour un certificat, 10 pour une révocation) empêche de faire passer l'un pour l'autre. Piste de durcissement : un préfixe de domaine signé (par exemple `b"SBPQ-CERT"` et `b"SBPQ-REVOKE"`) en tête de chaque corps.
+- État illisible : `boot()` lève ValueError au lieu de retourner un refus, et ce dès l'étape (3) en mode racine, où l'état est lu pour min_epoch. Rien n'est installé ; la ligne de commande affiche `REFUS : état de l'objet illisible (...)` avec le code 1, mais un appelant Python (par exemple `key_leak.run()`) doit attraper l'exception lui-même.
+- La clé privée racine est stockée en clair dans `secrets/root44/` : la simulation ne reproduit pas une racine réellement hors ligne (HSM, machine isolée).
 
 ## À faire à l'étape 8
 
