@@ -19,6 +19,10 @@ Une ligne par décision, datée. Les décisions qui changent une interface (form
 
 - 2026-12-17 — Étape 7 : bench/sizes.py mesure sur de vraies images de 1000 octets de contenu ; le surcoût avec certificat utilise une racine du même niveau (44 ou 65). bench/budget.py réutilise `sizes.measure_sizes()` (import `from sizes import ...`, valable quand on lance `python bench/budget.py`).
 - 2026-12-17 — Étape 7 : critère flash appliqué au pied de la lettre du prompt : clé publique de la configuration + surcoût d'image (avec certificat pour l'hybride) <= 16 Ko (1/8 d'un emplacement de 128 Ko). Constantes en tête de budget.py.
+- 2026-12-17 — Étape 7, sources RAM : les valeurs MLDSA44 (12644 octets) et MLDSA65 (15149 octets) de bench/sources.csv viennent de pqm4, implémentation m4f, opération de vérification, et comptent la pile + la clé publique + la signature. Source : benchmarks.md de la branche master de pqm4, consulté le 2026-12-17 (fichier susceptible d'évoluer). Le format de sources.csv ne change pas : cette précision est consignée ici.
+- 2026-12-17 — Étape 7 : les lignes ED25519 et hybrides de sources.csv, ainsi que la colonne temps, restent vides (« à confirmer ») : pqm4 ne publie ni Ed25519 ni de combinaison hybride, et aucun seuil de temps n'est fixé.
+- 2026-12-17 — Étape 8 : `load_root_pub` (keys/root.py) supprimé, car c'était du code mort ; le bootloader lit `ed.pub` et `ml.pub` lui-même.
+- 2026-12-17 — Étape 8 : les deux PDF de référence sont rangés dans docs/ avec `git mv`.
 - 2026-12-17 — Étape 7 : bench/sources.csv est lu strictement : en-tête exact exigé ; une valeur sans source_url, illisible ou négative est ignorée ; une configuration inconnue ou présente sur plusieurs lignes est écartée avec un avertissement ; dans ces cas la cellule vaut « à confirmer » et la source « aucune ». Le temps est affiché sans verdict (seuil non fixé).
 
 ## Limites à reporter dans le rapport
@@ -37,11 +41,23 @@ Une ligne par décision, datée. Les décisions qui changent une interface (form
 - La clé privée racine est stockée en clair dans `secrets/root44/` : la simulation ne reproduit pas une racine réellement hors ligne (HSM, machine isolée).
 
 - Temps PC : Ed25519 passe par `cryptography` (OpenSSL, code C) alors que ML-DSA est en Python pur ; le rapport ML-DSA / Ed25519 mesuré (environ 70 à 110 fois) exagère donc l'écart réel. Les valeurs absolues dépendent de la machine (premier relevé : 13,9 ms pour ML-DSA-44 et 21,3 ms pour ML-DSA-65, contre 4,5 et 7,3 ms dans le cahier).
+- Résultat de mesure (étape 7) : l'ordre « hybride plus lent que son ML-DSA seul » n'est pas garanti d'une exécution à l'autre. La vérification Ed25519 ajoute environ 0,2 ms, moins que le bruit de mesure d'une vérification ML-DSA en Python pur (une dizaine à une vingtaine de ms, 95e centile jusqu'à 20 ms et plus). C'est un résultat, pas un défaut : face à ML-DSA, Ed25519 ne coûte presque rien en temps de vérification, et la double signature coûte à peu près le prix de ML-DSA seul.
 - Budget RAM : le verdict compare la RAM de vérification relevée à 64 Ko sans compter le reste du bootloader (pile, tampon SHA-256 en flux) ; pour les hybrides, pqm4 ne publie pas de ligne combinée : la valeur à saisir dans sources.csv (somme ou maximum Ed25519 + ML-DSA) est un choix à justifier dans le rapport.
 
-## À faire à l'étape 8
+## Écarts assumés avec le cahier des charges
 
-- README : les commandes de l'étape 4 (algorithmes simples) exigent `--policy any`, car la politique par défaut est `hybrid` depuis l'étape 5.
-- README : sous PowerShell 5.1, éviter `echo "..." > fichier` (écrit de l'UTF-16) ; utiliser `Out-File -Encoding ascii` ou `python -c "open(...).write(...)"`.
-- Tests ciblés sur les refus de sécurité non couverts, sans toucher à src/ : bootloader.py lignes 83, 88, 100, 126, 132, 152, 202, 284-285, 308-310 ; device_state.py lignes 23 et 38-48.
-- Proposer le contenu de `docs/cahier_des_charges.md`, `docs/format_image.md` et `docs/modele_de_menace.md`.
+- Les deux PDF de référence étaient à la racine du dépôt, hors arborescence ; ils sont rangés dans docs/ à l'étape 8.
+- `extensions/fleet/simulate_fleet.py`, prévu par l'arborescence (section 7), n'existe que si l'extension 9b est réalisée ; seuls les `.gitkeep` d'extensions/ sont présents.
+- ENF-12 (une branche par membre, revue de code croisée avant chaque fusion) ne s'applique pas : le projet est mené par une seule personne, avec relecture par revues d'étape et contrôles du contrôle à la place de la revue croisée.
+- Scénario de key_leak : firmware malveillant v4 au lieu du rejeu du v3 (décision ci-dessus).
+
+## Étape 8 : points traités
+
+- README : `--policy any` pour les algorithmes simples et mise en garde sur `echo > fichier` sous PowerShell 5.1 : faits.
+- Tests ciblés sur les refus de sécurité non couverts (B1 à B9), sans toucher à src/ : faits ; couverture de src/ à 99 %. Les seules lignes non couvertes sont les quatre `raise SystemExit(main())` et deux branches inatteignables de signer.py (ligne 80 : alg déjà refusé par pack_header ; ligne 296 : argparse impose une sous-commande).
+- `tests/test_budget.py` teste bench/ en ajoutant bench/ à sys.path, sans modifier src/ ni pyproject.toml.
+- Contenu de `docs/cahier_des_charges.md`, `docs/format_image.md` et `docs/modele_de_menace.md` : proposé, validé avec corrections, écrit.
+- 2026-12-18 — Exception à la règle sur l'étape 7, demandée : bench/sizes.py, timing.py et budget.py affichent désormais les fichiers écrits avec un chemin relatif au dépôt (`bench/results/...`), pour qu'aucun chemin absolu de la machine n'apparaisse dans `report/sortie_demo.txt`. Recherche du nom de la machine et du préfixe des dossiers utilisateurs Windows dans tous les fichiers du dépôt et dans l'historique Git : seule l'ancienne `report/sortie_demo.txt` en contenait, elle a été régénérée.
+- 2026-12-18 — Mutations ajoutées à l'étape 8 : contrôle SHA-256 du contenu supprimé dans bootloader.py (T06 échoue, seul) ; contrôle du magic de l'étape 1 supprimé dans `unpack_image` (T02 magic échoue). Les deux restaurées, `git diff` vide.
+- 2026-12-18 — `report/sortie_demo.txt` est généré par une commande Python (UTF-8, date et commande en première ligne), jamais à la main ; la commande figure dans le bilan d'étape 8.
+- 2026-12-18 — signer.py lignes 80 et 296 : garde-fous de refus par défaut inatteignables aujourd'hui, gardés ; ligne 300 (`raise SystemExit(main())`) exécutée par `python -m`, non mesurée par la couverture.

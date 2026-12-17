@@ -1,6 +1,6 @@
 configuration,runs,mediane_ms,p95_ms,rapport_ed25519,mention
-ED25519,500,0.2076,0.2851,1.00,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
-MLDSA44,500,10.7972,21.6382,52.01,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
-MLDSA65,500,20.7110,38.0258,99.76,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
-HYB_ED_MLDSA44,500,13.3612,17.3905,64.36,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
-HYB_ED_MLDSA65,500,30.9709,45.0457,149.19,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
+ED25519,100,0.2161,0.3544,1.00,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
+MLDSA44,100,14.5672,16.9494,67.39,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
+MLDSA65,100,22.4393,28.8074,103.81,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
+HYB_ED_MLDSA44,100,14.7601,16.3405,68.29,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
+HYB_ED_MLDSA65,100,21.9338,26.3616,101.47,"PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"

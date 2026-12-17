@@ -85,11 +85,6 @@ def generate_root(level: int) -> tuple[tuple[bytes, bytes], RootKeys]:
     return (pk_ed, pk_ml), RootKeys(sk_ed, sk_ml, ml_scheme)
 
 
-def load_root_pub(root_dir: Path) -> tuple[bytes, bytes]:
-    """Lit ed.pub et ml.pub d'un dossier racine (FileNotFoundError si absents)."""
-    return (root_dir / "ed.pub").read_bytes(), (root_dir / "ml.pub").read_bytes()
-
-
 def load_root_keys(root_dir: Path) -> RootKeys:
     """Lit ed.key, ml.key et ml.pub d'un dossier racine ; le niveau vient de la taille de ml.pub."""
     ml_scheme = ml_scheme_for_pk((root_dir / "ml.pub").read_bytes())

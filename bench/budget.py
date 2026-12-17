@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from sizes import CONFIGS, measure_sizes
+from sizes import CONFIGS, measure_sizes, repo_relative
 
 # Constantes de la cible (modifiables).
 SLOT_SIZE_BYTES = 128 * 1024  # un emplacement de firmware sur 256 Ko de flash, deux emplacements
@@ -175,8 +175,8 @@ def main() -> int:
         print(f"{line['configuration']} - temps : {line['temps_justification']} ; source : {line['temps_source']}")
     for warning in warnings:
         print(f"Avertissement : {warning}")
-    print(f"\nÉcrit : {RESULTS_DIR / 'budget.md'}")
-    print(f"Écrit : {RESULTS_DIR / 'budget.csv'}")
+    print(f"\nÉcrit : {repo_relative(RESULTS_DIR / 'budget.md')}")
+    print(f"Écrit : {repo_relative(RESULTS_DIR / 'budget.csv')}")
     return 0
 
 

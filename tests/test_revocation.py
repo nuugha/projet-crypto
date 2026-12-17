@@ -254,3 +254,44 @@ def test_cli_revocation_file_missing_gives_e_cert(
     assert rc == 1
     assert "REFUS E_CERT :" in capsys.readouterr().out
     assert not state.exists()
+
+
+# --- Étape 8 (B4) : make_revocation et commandes make / --apply-revocation ---
+
+
+@pytest.mark.parametrize("bad_epoch", [-1, 2**32, True, "2", 2.0])
+def test_make_revocation_rejects_bad_epoch(root44, bad_epoch: object) -> None:
+    """make_revocation refuse un new_min_epoch non entier ou hors plage uint32."""
+    _, root_keys = root44
+    with pytest.raises(ValueError):
+        make_revocation(root_keys, bad_epoch)  # type: ignore[arg-type]
+
+
+def test_cli_make_with_missing_root_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Commande make avec un dossier racine absent : code 1, aucun fichier écrit."""
+    out = tmp_path / "rev.bin"
+    rc = revocation.main(["make", "--root", str(tmp_path / "absente"), "--new-min-epoch", "2", "--out", str(out)])
+    assert rc == 1
+    assert "Erreur" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_cli_apply_revocation_with_unreadable_state(
+    root44, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--apply-revocation sur un état illisible : REFUS sans code E_*, code 1, état inchangé."""
+    root_pk, root_keys = root44
+    root_dir = tmp_path / "root44"
+    _write_root_dir(root_dir, root_pk, ("ed.pub", "ml.pub"))
+    rev = tmp_path / "rev.bin"
+    rev.write_bytes(make_revocation(root_keys, 2))
+    state = tmp_path / "state.json"
+    state.write_text("{pas du json", encoding="utf-8")
+
+    capsys.readouterr()
+    rc = bootloader.main(["--apply-revocation", str(rev), "--root-pub", str(root_dir), "--state", str(state)])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "REFUS : état de l'objet illisible" in out
+    assert "E_" not in out
+    assert state.read_text(encoding="utf-8") == "{pas du json"

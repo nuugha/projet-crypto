@@ -394,3 +394,32 @@ def test_cli_policy_checked_before_loading_missing_hybrid_keys(
     out_hyb = capsys.readouterr().out
     assert rc_hyb == 1
     assert "REFUS E_SIG :" in out_hyb
+
+
+# --- Étape 8 (B6) : verify_hybrid appelé directement ---
+
+
+@pytest.mark.parametrize("n_sigs", [0, 1, 3])
+def test_verify_hybrid_direct_wrong_signature_count(
+    n_sigs: int,
+    hybrid_keys: dict[int, tuple[tuple[bytes, bytes], tuple[bytes, bytes]]],
+) -> None:
+    """verify_hybrid appelé directement avec 0, 1 ou 3 signatures retourne False."""
+    (pk_ed, pk_ml), (sk_ed, sk_ml) = hybrid_keys[HYB_ED_MLDSA44]
+    msg = b"en-tete"
+    sig_ed = SCHEME_ED25519.sign(sk_ed, msg)
+    sig_ml = SCHEME_MLDSA44.sign(sk_ml, msg)
+    sigs = [sig_ed, sig_ml, sig_ed][:n_sigs]
+    assert verify_hybrid(pk_ed, pk_ml, msg, sigs, SCHEME_MLDSA44) is False
+
+
+def test_verify_hybrid_direct_rejects_non_sequence_and_accepts_tuple(
+    hybrid_keys: dict[int, tuple[tuple[bytes, bytes], tuple[bytes, bytes]]],
+) -> None:
+    """sigs qui n'est ni liste ni tuple : False ; tuple valide : True."""
+    (pk_ed, pk_ml), (sk_ed, sk_ml) = hybrid_keys[HYB_ED_MLDSA44]
+    msg = b"en-tete"
+    sig_ed = SCHEME_ED25519.sign(sk_ed, msg)
+    sig_ml = SCHEME_MLDSA44.sign(sk_ml, msg)
+    assert verify_hybrid(pk_ed, pk_ml, msg, sig_ed + sig_ml, SCHEME_MLDSA44) is False  # type: ignore[arg-type]
+    assert verify_hybrid(pk_ed, pk_ml, msg, (sig_ed, sig_ml), SCHEME_MLDSA44) is True

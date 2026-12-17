@@ -5,6 +5,7 @@ aucune taille n'est écrite en dur ici.
 """
 
 import csv
+import os
 from pathlib import Path
 import sys
 from typing import Any
@@ -30,6 +31,7 @@ CONFIGS: tuple[str, ...] = (
 PAYLOAD_SIZE = 1000  # octets de contenu des images de mesure
 ROOT_LEVEL_FOR_HYBRID: dict[str, int] = {"HYB_ED_MLDSA44": 44, "HYB_ED_MLDSA65": 65}
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 CSV_COLUMNS = (
     "configuration",
@@ -44,6 +46,11 @@ SERIES_COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600")
 TEXT_PRIMARY = "#191919"
 TEXT_SECONDARY = "#666666"
 GRID_COLOR = "#e6e6e6"
+
+
+def repo_relative(path: Path) -> str:
+    """Chemin relatif à la racine du dépôt (aucun chemin absolu de la machine dans les sorties)."""
+    return Path(os.path.relpath(path, REPO_ROOT)).as_posix()
 
 
 def _keygen(alg_id: int) -> tuple[Any, Any, int]:
@@ -186,8 +193,8 @@ def main() -> int:
     print_table(rows)
     write_csv(rows, RESULTS_DIR / "sizes.csv")
     write_chart(rows, RESULTS_DIR / "sizes.png")
-    print(f"\nÉcrit : {RESULTS_DIR / 'sizes.csv'}")
-    print(f"Écrit : {RESULTS_DIR / 'sizes.png'}")
+    print(f"\nÉcrit : {repo_relative(RESULTS_DIR / 'sizes.csv')}")
+    print(f"Écrit : {repo_relative(RESULTS_DIR / 'sizes.png')}")
     return 0
 
 

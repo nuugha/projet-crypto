@@ -318,3 +318,73 @@ def test_truncated_certificate_refused(root44, cert_epoch1: bytes, cut: int) -> 
         with pytest.raises(RefusError) as exc_info:
             verify_certificate(blob, *root_pk)
         assert exc_info.value.code == E_CERT
+
+
+# --- Étape 8 (B3) : verify_root_signed, generate_root et commande issue ---
+
+
+def test_verify_root_signed_rejects_malformed_inputs(root44) -> None:
+    """verify_root_signed retourne None pour un blob non bytes, une clé racine invalide ou une longueur annoncée fausse."""
+    from secureboot_pq.keys.root import verify_root_signed
+
+    root_pk, root_keys = root44
+    body = b"corps-de-test"
+    blob = body + sign_with_root(root_keys, body)
+    assert verify_root_signed(blob, len(body), *root_pk) == body
+    assert verify_root_signed("texte", len(body), *root_pk) is None  # type: ignore[arg-type]
+    assert verify_root_signed(blob, len(body), root_pk[0][:31], root_pk[1]) is None
+    assert verify_root_signed(blob, len(body), "ed", root_pk[1]) is None  # type: ignore[arg-type]
+    assert verify_root_signed(blob, len(body), root_pk[0], "ml") is None  # type: ignore[arg-type]
+    assert verify_root_signed(blob, len(body), root_pk[0], root_pk[1][:-1]) is None
+    assert verify_root_signed(blob, -1, *root_pk) is None
+
+    # Longueur de la signature Ed25519 annoncée à 63 au lieu de 64 (total inchangé).
+    tampered = bytearray(blob)
+    tampered[len(body) : len(body) + 2] = struct.pack(">H", 63)
+    assert verify_root_signed(bytes(tampered), len(body), *root_pk) is None
+
+
+def test_generate_root_rejects_unknown_level() -> None:
+    """generate_root refuse un niveau autre que 44 ou 65."""
+    with pytest.raises(ValueError):
+        generate_root(87)
+
+
+def test_cli_issue_error_paths(
+    root44, signing_key: KeyPair, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Commande issue : racine absente, ml.pub de taille inattendue, epoch hors plage : code 1, aucun certificat."""
+    from secureboot_pq.keys import certificate
+
+    root_pk, root_keys = root44
+    pk, _ = signing_key
+    root_dir = tmp_path / "root44"
+    root_dir.mkdir()
+    for name, content in (("ed.key", root_keys.sk_ed), ("ed.pub", root_pk[0]),
+                          ("ml.key", root_keys.sk_ml), ("ml.pub", root_pk[1])):
+        (root_dir / name).write_bytes(content)
+    key_dir = tmp_path / "signing"
+    key_dir.mkdir()
+    (key_dir / "ed.pub").write_bytes(pk[0])
+    (key_dir / "ml.pub").write_bytes(pk[1])
+    bad_root = tmp_path / "bad_root"
+    bad_root.mkdir()
+    (bad_root / "ml.pub").write_bytes(b"x" * 100)
+    bad_key = tmp_path / "bad_key"
+    bad_key.mkdir()
+    (bad_key / "ed.pub").write_bytes(pk[0])
+    (bad_key / "ml.pub").write_bytes(b"x" * 100)
+    out = tmp_path / "cert.bin"
+
+    def issue(root: Path, key: Path, epoch: str = "1") -> int:
+        return certificate.main(["issue", "--root", str(root), "--signing-key", str(key),
+                                 "--key-id", "1", "--epoch", epoch, "--out", str(out)])
+
+    assert issue(tmp_path / "absente", key_dir) == 1
+    assert issue(bad_root, key_dir) == 1
+    assert issue(root_dir, bad_key) == 1
+    assert issue(root_dir, key_dir, epoch=str(2**32)) == 1
+    assert "Erreur" in capsys.readouterr().err
+    assert not out.exists()
+    assert issue(root_dir, key_dir) == 0
+    assert len(out.read_bytes()) == 3841

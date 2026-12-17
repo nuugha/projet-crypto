@@ -9,6 +9,7 @@ le rapport ML-DSA / Ed25519 exagère donc l'écart entre les algorithmes.
 import argparse
 import csv
 import math
+import os
 from pathlib import Path
 import statistics
 import sys
@@ -39,7 +40,13 @@ MENTION = (
     "PC, Python pur, indicatif pour ML-DSA (dilithium-py) ; Ed25519 passe par "
     "cryptography (code C, pas Python pur) : ne pas lire comme des temps de microcontrôleur"
 )
+REPO_ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
+
+
+def _repo_relative(path: Path) -> str:
+    """Chemin relatif à la racine du dépôt (aucun chemin absolu de la machine dans les sorties)."""
+    return Path(os.path.relpath(path, REPO_ROOT)).as_posix()
 
 
 def _make_verifier(name: str) -> Callable[[], bool]:
@@ -120,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    print(f"\nÉcrit : {out}")
+    print(f"\nÉcrit : {_repo_relative(out)}")
     return 0
 
 

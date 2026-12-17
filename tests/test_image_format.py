@@ -177,3 +177,56 @@ def test_pack_image_rejects_cert_fmt_mismatch() -> None:
 
     with pytest.raises(ValueError):
         pack_image(header_fmt2, payload, [b"sig"], cert=None)
+
+
+# --- Étape 8 (B7) : validations d'entrée de pack_header, pack_image et unpack_image ---
+
+
+@pytest.mark.parametrize(
+    "kwargs, exc",
+    [
+        ({"alg": ED25519, "version": "5", "payload": b"x"}, ValueError),
+        ({"alg": ED25519, "version": True, "payload": b"x"}, ValueError),
+        ({"alg": ED25519, "version": -1, "payload": b"x"}, ValueError),
+        ({"alg": ED25519, "version": 2**32, "payload": b"x"}, ValueError),
+        ({"alg": ED25519, "version": 1, "payload": "texte"}, TypeError),
+        ({"alg": ED25519, "version": 1, "payload": b"x", "fmt": 3}, ValueError),
+        ({"alg": 9, "version": 1, "payload": b"x"}, ValueError),
+        ({"alg": ED25519, "version": 1, "payload": b"x" * (MAX_PAYLOAD + 1)}, ValueError),
+    ],
+)
+def test_pack_header_rejects_bad_inputs(kwargs: dict, exc: type) -> None:
+    """pack_header refuse version hors uint32, contenu non bytes, fmt/alg inconnus, contenu trop gros."""
+    with pytest.raises(exc):
+        pack_header(**kwargs)
+
+
+def test_pack_image_rejects_bad_inputs() -> None:
+    """pack_image refuse en-tête/contenu/certificat/signatures de type ou de taille invalides."""
+    payload = b"abc"
+    header = pack_header(ED25519, 1, payload)
+    header_fmt2 = pack_header(ED25519, 1, payload, fmt=2)
+    bad_fmt_header = header[:4] + bytes([7]) + header[5:]
+    cases = [
+        (lambda: pack_image("x" * 46, payload, []), TypeError),
+        (lambda: pack_image(header[:45], payload, []), ValueError),
+        (lambda: pack_image(header, "abc", []), TypeError),
+        (lambda: pack_image(bad_fmt_header, payload, []), ValueError),
+        (lambda: pack_image(header, payload + b"d", []), ValueError),
+        (lambda: pack_image(header_fmt2, payload, [], cert="cert"), TypeError),
+        (lambda: pack_image(header_fmt2, payload, [], cert=b""), ValueError),
+        (lambda: pack_image(header, payload, ["sig"]), TypeError),
+        (lambda: pack_image(header, payload, [b""]), ValueError),
+        (lambda: pack_image(header, payload, [b"s" * 0x10000]), ValueError),
+    ]
+    for call, exc in cases:
+        with pytest.raises(exc):
+            call()
+
+
+@pytest.mark.parametrize("blob", ["SBPQ" * 20, None, 1234, [1, 2, 3]])
+def test_unpack_image_rejects_non_bytes(blob: object) -> None:
+    """unpack_image refuse toute entrée qui n'est pas en octets : FormatError (E_FORMAT)."""
+    with pytest.raises(FormatError) as exc_info:
+        unpack_image(blob)  # type: ignore[arg-type]
+    assert exc_info.value.code == E_FORMAT

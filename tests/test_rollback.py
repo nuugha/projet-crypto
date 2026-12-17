@@ -114,3 +114,68 @@ def test_t12_forged_version_accepted_on_naive_refused_on_fixed_with_e_sig(
     assert code_f_attack == E_SIG
     assert load(fixed_state).version == 5
     assert fixed_slot.read_bytes() == fw_v5
+
+
+# --- Étape 8 (B2) : état de l'objet illisible ou invalide ---
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{pas du json",
+        "[1, 2]",
+        '{"version": 3}',
+        '{"min_epoch": 0}',
+        '{"version": -1, "min_epoch": 0}',
+        '{"version": true, "min_epoch": 0}',
+        '{"version": 1, "min_epoch": "0"}',
+    ],
+)
+def test_invalid_state_file_raises_value_error(content: str, tmp_path: Path) -> None:
+    """load refuse un état JSON invalide, non objet, incomplet ou mal typé : ValueError (pas de remise à zéro)."""
+    from secureboot_pq.device_state import load as load_state
+
+    state_path = tmp_path / "state.json"
+    state_path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_state(state_path)
+
+
+def test_invalid_state_binary_file_raises_value_error(tmp_path: Path) -> None:
+    """Un fichier d'état qui n'est pas de l'UTF-8 lève ValueError."""
+    state_path = tmp_path / "state.json"
+    state_path.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(ValueError):
+        load(state_path)
+
+
+@pytest.mark.parametrize("version, min_epoch", [(-1, 0), (0, -1), (True, 0), (1.5, 0)])
+def test_save_refuses_invalid_state(version: object, min_epoch: object, tmp_path: Path) -> None:
+    """save refuse une version ou un min_epoch négatif, booléen ou non entier, sans rien écrire."""
+    from secureboot_pq.device_state import DeviceState, save
+
+    state_path = tmp_path / "state.json"
+    with pytest.raises(ValueError):
+        save(DeviceState(version=version, min_epoch=min_epoch), state_path)  # type: ignore[arg-type]
+    assert not state_path.exists()
+
+
+def test_save_failure_keeps_previous_state_and_no_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Échec de os.replace pendant save : l'ancien état reste lisible, aucun fichier temporaire."""
+    from secureboot_pq import device_state
+    from secureboot_pq.device_state import DeviceState, save
+
+    state_path = tmp_path / "state.json"
+    save(DeviceState(version=4, min_epoch=1), state_path)
+
+    def failing_replace(*args: object) -> None:
+        raise OSError("panne simulée")
+
+    monkeypatch.setattr(device_state.os, "replace", failing_replace)
+    with pytest.raises(OSError):
+        save(DeviceState(version=9, min_epoch=2), state_path)
+    monkeypatch.undo()
+    assert load(state_path) == DeviceState(version=4, min_epoch=1)
+    assert list(tmp_path.glob("*.tmp")) == []
