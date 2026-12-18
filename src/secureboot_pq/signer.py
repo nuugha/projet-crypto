@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from time import perf_counter
 from typing import Sequence
 
 from secureboot_pq.crypto import ED25519 as SCHEME_ED25519
@@ -21,6 +22,18 @@ from secureboot_pq.image_format import (
     MLDSA65,
     pack_header,
     pack_image,
+    unpack_image,
+)
+from secureboot_pq.trace import (
+    OK,
+    TraceFn,
+    abbrev,
+    alg_label,
+    console_trace,
+    duration_ms,
+    header_fields,
+    layout_details,
+    preview,
 )
 
 DEFAULT_PUBLISHED_PATH = Path("artifacts/published.json")
@@ -45,23 +58,91 @@ HYB_ALG_ID_TO_ML_SCHEME: dict[int, SignatureScheme] = {
 }
 
 
+def _span(start: int, length: int) -> str:
+    """Position d'un champ, par exemple « octets  6 à  9 » ou « octet   4 »."""
+    if length == 1:
+        return f"octet   {start:>2}"
+    return f"octets {start:>2} à {start + length - 1:>2}"
+
+
+def _trace_signature(
+    trace: TraceFn,
+    index: int,
+    total: int,
+    scheme: SignatureScheme,
+    sig: bytes,
+    seconds: float,
+) -> None:
+    """Signale une signature produite (jamais la clé privée)."""
+    trace(5, f"Signature {index}/{total} : {scheme.name}", OK, {
+        "algorithme": scheme.name,
+        "taille de la clé publique associée": f"{scheme.pk_size} octets",
+        "taille de la signature": f"{len(sig)} octets",
+        "signature": abbrev(sig),
+        "durée": duration_ms(seconds),
+    })
+
+
+def _trace_layout(trace: TraceFn, image: bytes) -> None:
+    """Signale les positions de chaque bloc, relevées par unpack_image sur l'image produite."""
+    details = layout_details(unpack_image(image)["layout"])
+    details["taille de l'image écrite"] = f"{len(image)} octets"
+    trace(6, "Assemblage de l'image", OK, details)
+
+
 def sign_image(
     firmware: bytes,
     version: int,
     alg: int,
     sk: bytes | tuple[bytes, bytes],
     cert: bytes | None = None,
+    trace: TraceFn | None = None,
 ) -> bytes:
-    """Construit l'en-tête de 46 octets (fmt 2 si cert), le signe (simple ou hybride) et retourne l'image."""
+    """Construit l'en-tête de 46 octets (fmt 2 si cert), le signe (simple ou hybride) et retourne l'image.
+
+    trace (facultatif) est appelée à chaque étape avec (numéro, nom, résultat, détails) ;
+    elle ne reçoit jamais la clé privée et ne change pas l'image produite.
+    """
     fmt = 1 if cert is None else 2
+    if trace is not None and isinstance(firmware, (bytes, bytearray)):
+        trace(1, "Lecture du firmware", OK, {
+            "taille": f"{len(firmware)} octets",
+            "contenu": preview(firmware),
+            "début en hexadécimal": bytes(firmware[:8]).hex(" "),
+        })
     header = pack_header(alg=alg, version=version, payload=firmware, fmt=fmt)
+
+    if trace is not None:
+        fields = header_fields(header)
+        sha_hex = next(shown for _, _, name, _, shown in fields if name == "sha256")
+        trace(2, "Calcul du SHA-256 du contenu", OK, {
+            "sha256": sha_hex,
+            "rôle": "lie le contenu à l'en-tête : signer l'en-tête revient à signer le contenu",
+        })
+        dump = {
+            _span(start, length) + f" {name}": raw if name == "sha256" else f"{raw}  = {shown}"
+            for start, length, name, raw, shown in fields
+        }
+        dump["en-tête complet"] = header.hex(" ")
+        trace(3, f"Construction de l'en-tête ({len(header)} octets)", OK, dump)
+        trace(4, "Message signé", OK, {
+            "message": f"les {len(header)} octets de l'en-tête",
+            "algorithme": alg_label(alg),
+            "certificat": "aucun (fmt=1)" if cert is None else f"{len(cert)} octets (fmt=2), non signé ici : il est signé par la racine",
+        })
 
     if alg in ALG_ID_TO_SCHEME:
         if not isinstance(sk, (bytes, bytearray)):
             raise TypeError("sk doit être de type bytes pour un algorithme simple.")
         scheme = ALG_ID_TO_SCHEME[alg]
+        t0 = perf_counter()
         sigs = [scheme.sign(bytes(sk), header)]
-        return pack_image(header, firmware, sigs, cert)
+        elapsed = perf_counter() - t0
+        image = pack_image(header, firmware, sigs, cert)
+        if trace is not None:
+            _trace_signature(trace, 1, 1, scheme, sigs[0], elapsed)
+            _trace_layout(trace, image)
+        return image
 
     if alg in HYB_ALG_ID_TO_ML_SCHEME:
         if not isinstance(sk, (tuple, list)) or len(sk) != 2:
@@ -74,8 +155,20 @@ def sign_image(
         ):
             raise TypeError("sk_ed et sk_ml doivent être de type bytes.")
         ml_scheme = HYB_ALG_ID_TO_ML_SCHEME[alg]
-        sigs = sign_hybrid(bytes(sk_ed), bytes(sk_ml), header, ml_scheme)
-        return pack_image(header, firmware, sigs, cert)
+        produced: list[tuple[str, bytes, float]] = []
+
+        def _report(name: str, sig: bytes, seconds: float) -> None:
+            """Note chaque signature réellement produite par sign_hybrid."""
+            produced.append((name, sig, seconds))
+
+        sigs = sign_hybrid(bytes(sk_ed), bytes(sk_ml), header, ml_scheme, _report)
+        image = pack_image(header, firmware, sigs, cert)
+        if trace is not None:
+            schemes = {SCHEME_ED25519.name: SCHEME_ED25519, ml_scheme.name: ml_scheme}
+            for index, (name, sig, seconds) in enumerate(produced, start=1):
+                _trace_signature(trace, index, len(produced), schemes[name], sig, seconds)
+            _trace_layout(trace, image)
+        return image
 
     raise ValueError(f"Algorithme non pris en charge : {alg}.")
 
@@ -165,8 +258,10 @@ def _cmd_sign(
     out_path: Path,
     published_path: Path | None = None,
     cert_path: Path | None = None,
+    verbose: bool = False,
 ) -> int:
     """Lit le firmware, vérifie la version publiée, signe l'image (avec certificat éventuel) et la sauvegarde."""
+    trace = console_trace() if verbose else None
     resolved_published_path = (
         DEFAULT_PUBLISHED_PATH if published_path is None else published_path
     )
@@ -193,6 +288,12 @@ def _cmd_sign(
             file=sys.stderr,
         )
         return 1
+    if trace is not None:
+        trace(0, "Version publiée", OK, {
+            "règle": "la version signée ne doit pas être inférieure à la dernière version publiée",
+            "version demandée": str(version),
+            "dernière version publiée": "aucune" if last_version is None else str(last_version),
+        })
 
     alg_id = ALG_NAME_TO_ID[alg_name]
     sk: bytes | tuple[bytes, bytes]
@@ -223,7 +324,7 @@ def _cmd_sign(
     firmware = firmware_path.read_bytes()
     try:
         image_blob = sign_image(
-            firmware=firmware, version=version, alg=alg_id, sk=sk, cert=cert
+            firmware=firmware, version=version, alg=alg_id, sk=sk, cert=cert, trace=trace
         )
     except (ValueError, TypeError) as exc:
         print(f"Erreur lors de la signature : {exc}", file=sys.stderr)
@@ -232,6 +333,12 @@ def _cmd_sign(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(image_blob)
     _save_last_published_version(resolved_published_path, version)
+    if trace is not None:
+        trace(7, "Écriture du fichier", OK, {
+            "fichier": out_path.as_posix(),
+            "taille écrite": f"{len(image_blob)} octets",
+            "version publiée enregistrée": str(version),
+        })
     print(f"Image signée écrite : {out_path} (alg={alg_name}, version={version})")
     return 0
 
@@ -280,6 +387,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Certificat à embarquer : produit une image fmt=2.",
     )
+    sign_parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Affiche chaque étape : SHA-256, en-tête annoté, signatures, positions des blocs.",
+    )
     return parser
 
 
@@ -291,7 +403,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_keygen(args.alg, args.out)
     if args.command == "sign":
         return _cmd_sign(
-            args.firmware, args.version, args.alg, args.key, args.out, cert_path=args.cert
+            args.firmware, args.version, args.alg, args.key, args.out,
+            cert_path=args.cert, verbose=args.verbose,
         )
     return 1
 

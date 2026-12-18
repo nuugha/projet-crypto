@@ -7,6 +7,7 @@ import sys
 from typing import Any, Sequence
 
 from secureboot_pq.crypto import ED25519, MLDSA44, MLDSA65, SignatureScheme
+from secureboot_pq.crypto.hybrid import VerifyReport
 from secureboot_pq.errors import E_CERT, RefusError
 from secureboot_pq.image_format import HYB_ED_MLDSA44, HYB_ED_MLDSA65
 from secureboot_pq.keys.root import (
@@ -58,8 +59,16 @@ def issue_certificate(
     return body + sign_with_root(root_keys, body)
 
 
-def verify_certificate(cert: bytes, root_pk_ed: bytes, root_pk_ml: bytes) -> dict[str, Any]:
-    """Vérifie un certificat ; retourne key_id, epoch, alg, pk_ed, pk_ml ou lève RefusError E_CERT."""
+def verify_certificate(
+    cert: bytes,
+    root_pk_ed: bytes,
+    root_pk_ml: bytes,
+    report: VerifyReport | None = None,
+) -> dict[str, Any]:
+    """Vérifie un certificat ; retourne key_id, epoch, alg, pk_ed, pk_ml ou lève RefusError E_CERT.
+
+    report (facultatif) reçoit le résultat de chaque signature racine (voir verify_hybrid).
+    """
     if not isinstance(cert, (bytes, bytearray)) or len(cert) < CERT_FIXED.size:
         raise RefusError(E_CERT, "Certificat absent ou tronqué.")
     data = bytes(cert)
@@ -71,7 +80,7 @@ def verify_certificate(cert: bytes, root_pk_ed: bytes, root_pk_ml: bytes) -> dic
         raise RefusError(E_CERT, "Niveau de la racine différent de celui de l'alg du certificat.")
 
     body_len = _body_len(alg)
-    body = verify_root_signed(data, body_len, root_pk_ed, root_pk_ml)
+    body = verify_root_signed(data, body_len, root_pk_ed, root_pk_ml, report)
     if body is None:
         raise RefusError(
             E_CERT, "Certificat de taille invalide ou non signé par la racine (Ed25519 et ML-DSA exigées)."

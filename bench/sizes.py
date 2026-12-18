@@ -11,6 +11,7 @@ import sys
 from typing import Any
 
 from secureboot_pq.crypto import ED25519 as SCHEME_ED25519
+from secureboot_pq.trace import parse_demo_args
 from secureboot_pq.image_format import unpack_image
 from secureboot_pq.keys.certificate import issue_certificate
 from secureboot_pq.keys.root import generate_root
@@ -63,8 +64,20 @@ def _keygen(alg_id: int) -> tuple[Any, Any, int]:
     return pk, sk, len(pk)
 
 
-def measure_sizes() -> list[dict[str, Any]]:
-    """Construit une image par configuration et mesure ses tailles en octets."""
+def overhead_parts(image: bytes) -> list[tuple[str, int]]:
+    """Décompose le surcoût d'une image (tout sauf le contenu), relu sur l'image elle-même."""
+    return [
+        (name, length)
+        for name, _, length in unpack_image(image)["layout"]
+        if name != "contenu"
+    ]
+
+
+def measure_sizes(breakdown: list[tuple[str, bytes, int]] | None = None) -> list[dict[str, Any]]:
+    """Construit une image par configuration et mesure ses tailles en octets.
+
+    breakdown (facultatif) reçoit (libellé, image, taille du contenu) pour chaque image mesurée.
+    """
     payload = bytes(range(256)) * (PAYLOAD_SIZE // 256) + bytes(PAYLOAD_SIZE % 256)
     rows: list[dict[str, Any]] = []
     for name in CONFIGS:
@@ -72,6 +85,8 @@ def measure_sizes() -> list[dict[str, Any]]:
         pk, sk, pk_size = _keygen(alg_id)
         image = sign_image(payload, 1, alg_id, sk)
         parsed = unpack_image(image)
+        if breakdown is not None:
+            breakdown.append((f"{name} sans certificat", image, len(payload)))
         row: dict[str, Any] = {
             "configuration": name,
             "cle_publique": pk_size,
@@ -84,6 +99,8 @@ def measure_sizes() -> list[dict[str, Any]]:
             cert = issue_certificate(root_keys, 1, 1, alg_id, pk[0], pk[1])
             image_cert = sign_image(payload, 1, alg_id, sk, cert=cert)
             row["surcout_avec_certificat"] = len(image_cert) - len(payload)
+            if breakdown is not None:
+                breakdown.append((f"{name} avec certificat", image_cert, len(payload)))
         rows.append(row)
     return rows
 
@@ -187,9 +204,32 @@ def write_chart(rows: list[dict[str, Any]], path: Path) -> None:
     plt.close(fig)
 
 
-def main() -> int:
-    """Mesure, affiche et enregistre sizes.csv et sizes.png."""
-    rows = measure_sizes()
+def print_breakdown(breakdown: list[tuple[str, bytes, int]]) -> None:
+    """Affiche le calcul du surcoût de chaque image : somme des blocs = taille - contenu."""
+    for label, image, payload_len in breakdown:
+        parts = overhead_parts(image)
+        terms = " + ".join(str(length) for _, length in parts)
+        names = " + ".join(name for name, _ in parts)
+        total = sum(length for _, length in parts)
+        print(f"  {label} : {terms} = {total}")
+        print(f"      ({names})")
+        print(f"      vérification : image de {len(image)} octets - contenu de {payload_len} = {len(image) - payload_len}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Mesure, affiche et enregistre sizes.csv et sizes.png (--verbose : détail du surcoût)."""
+    narrator = parse_demo_args(argv, "Tailles des clés, signatures et images.")
+    breakdown: list[tuple[str, bytes, int]] | None = [] if narrator.verbose else None
+    rows = measure_sizes(breakdown)
+    narrator.section("Ce que fait l'attaquant")
+    narrator.say("Aucun attaquant : ce scénario mesure ce que coûte la défense, sur de vraies images.")
+    narrator.section("Ce que voit le bootloader")
+    narrator.say(
+        f"Octets reçus en plus du contenu ({PAYLOAD_SIZE} octets), bloc par bloc, relus sur chaque image :"
+    )
+    if breakdown is not None:
+        print_breakdown(breakdown)
+    narrator.section("Conclusion")
     print_table(rows)
     write_csv(rows, RESULTS_DIR / "sizes.csv")
     write_chart(rows, RESULTS_DIR / "sizes.png")
@@ -199,4 +239,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

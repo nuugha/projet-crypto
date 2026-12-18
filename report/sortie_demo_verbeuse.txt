@@ -1,0 +1,887 @@
+# 2026-12-18 03:51 - commande : python demo/run_demo.py --verbose - code de sortie 0
+=== SCÉNARIO 1 : Attaque M2 sur le système naïf (signature du contenu seul) ===
+--- Ce que fait l'attaquant ---
+L'attaquant possède l'image v1 légitime (signée par le constructeur, vulnérable).
+Il réécrit le champ version de l'en-tête, sans aucune clé :
+  octets 6 à 9 (champ version) : 00 00 00 01  ->  00 00 00 06
+  octets modifiés dans l'image : position(s) [9] (1 sur 145)
+Pourquoi la signature du contenu seul reste valide :
+  le signataire naïf a signé le contenu seul : 33 octets : b'FIRMWARE v1 : contient une faille'
+  contenu identique dans l'image falsifiée : oui
+  signature recopiée telle quelle : oui
+  champ sha256 inchangé (il ne couvre que le contenu) : oui
+  aucune donnée signée ne couvre le champ version.
+--- Ce que voit le bootloader ---
+Le bootloader naïf (naive/, volontairement vulnérable et non instrumenté) vérifie : le SHA-256 du contenu, la signature Ed25519 sur le contenu, puis version > compteur.
+Objet en version 0
+  état avant : compteur 0, min_epoch 0, slot vide
+Installation de la v5 légitime : ACCEPTÉ (version 5)
+  état après : compteur 5, min_epoch 0, slot 29 octets : b'FIRMWARE v5 : faille corrigee'
+Rejeu de la v1 telle quelle : REFUS (version 1 <= 5)
+  état après : compteur 5, min_epoch 0, slot 29 octets : b'FIRMWARE v5 : faille corrigee'
+Rejeu de la v1 avec le champ version modifié en 6 : ACCEPTÉ
+  état après : compteur 6, min_epoch 0, slot 33 octets : b'FIRMWARE v1 : contient une faille'
+--- Conclusion ---
+ATTAQUE RÉUSSIE : le firmware v1 (vulnérable) est installé alors que l'objet était en version 5.
+Contenu installé : b'FIRMWARE v1 : contient une faille'
+Cause : la signature ne couvre pas l'en-tête ; modifier la version ne casse rien de signé.
+
+=== SCÉNARIO 2 : Même attaque sur le bootloader corrigé (signature de l'en-tête) ===
+--- Ce que fait l'attaquant ---
+Le constructeur a signé la v1 ainsi (signature sur les 46 octets de l'en-tête) :
+  [1] Lecture du firmware : OK
+      taille               : 33 octets
+      contenu              : 33 octets : b'FIRMWARE v1 : contient une faille'
+      début en hexadécimal : 46 49 52 4d 57 41 52 45
+  [2] Calcul du SHA-256 du contenu : OK
+      sha256 : 720900eebc72bd0340a27a24f8c0771f4d431274adbce80d5551eb2e3d0f1a94
+      rôle   : lie le contenu à l'en-tête : signer l'en-tête revient à signer le contenu
+  [3] Construction de l'en-tête (46 octets) : OK
+      octets  0 à  3 magic   : 53 42 50 51  = b'SBPQ'
+      octet    4 fmt         : 01  = 1
+      octet    5 alg         : 01  = 1 (ED25519)
+      octets  6 à  9 version : 00 00 00 01  = 1
+      octets 10 à 13 size    : 00 00 00 21  = 33
+      octets 14 à 45 sha256  : 72 09 00 ee bc 72 bd 03 40 a2 7a 24 f8 c0 77 1f 4d 43 12 74 ad bc e8 0d 55 51 eb 2e 3d 0f 1a 94
+      en-tête complet        : 53 42 50 51 01 01 00 00 00 01 00 00 00 21 72 09 00 ee bc 72 bd 03 40 a2 7a 24 f8 c0 77 1f 4d 43 12 74 ad bc e8 0d 55 51 eb 2e 3d 0f 1a 94
+  [4] Message signé : OK
+      message    : les 46 octets de l'en-tête
+      algorithme : 1 (ED25519)
+      certificat : aucun (fmt=1)
+  [5] Signature 1/1 : ED25519 : OK
+      algorithme                         : ED25519
+      taille de la clé publique associée : 32 octets
+      taille de la signature             : 64 octets
+      signature                          : 64 octets, début a5 45 3e da cd aa 48 cd
+      durée                              : 0.22 ms
+  [6] Assemblage de l'image : OK
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 78 (33 octets)
+      longueur de la signature 1 : octets 79 à 80 (2 octets)
+      signature 1                : octets 81 à 144 (64 octets)
+      taille de l'image écrite   : 145 octets
+L'attaquant rejoue la v1 telle quelle, puis la rejoue avec le champ version réécrit :
+  octets 6 à 9 (champ version) : 00 00 00 01  ->  00 00 00 06
+  octets modifiés dans l'image : position(s) [9]
+  signature recopiée telle quelle : oui
+--- Ce que voit le bootloader ---
+Objet en version 0
+> Présentation 1 : v5 légitime
+  [0] État de l'objet avant : INFO
+      compteur de version : 0
+      min_epoch           : 0
+      slot                : vide (aucun firmware installé)
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 141 octets
+      en-tête lu                 : magic b'SBPQ', fmt 1, alg 1 (ED25519), version 5, size 29
+      sha256 annoncé             : 29ec1ee9ea6e9d060cc89d646db2d818e3d50d8e520af7f8611c86a741c22f9b
+      certificat                 : absent (fmt=1)
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 74 (29 octets)
+      longueur de la signature 1 : octets 75 à 76 (2 octets)
+      signature 1                : octets 77 à 140 (64 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'any' n'accepte que les signatures simples
+      alg annoncé           : 1 (ED25519)
+      algorithmes autorisés : 1 (ED25519), 2 (MLDSA44), 3 (MLDSA65)
+  [3] Certificat : OK
+      règle          : sans clé racine configurée, une image avec certificat (fmt=2) est refusée
+      clé racine     : aucune : clés de signature fournies directement
+      fmt de l'image : 1
+  [4] Signatures sur l'en-tête : OK
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 01 01 00 00)
+      signatures attendues : 1 : ED25519 (64 octets)
+      signatures reçues    : 1 (64 octets)
+      clé publique         : ED25519 32 octets, début 79 88 82 be 13 10 93 b6
+      signature ED25519    : valide (64 octets, début ab fa 2b d5 23 01 3d 34) en 0.42 ms
+      durée                : 0.44 ms
+  [5] Empreinte SHA-256 du contenu : OK
+      règle               : le SHA-256 recalculé du contenu doit être égal au champ sha256 de l'en-tête
+      contenu             : 29 octets : b'FIRMWARE v5 : faille corrigee'
+      sha256 de l'en-tête : 29ec1ee9ea6e9d060cc89d646db2d818e3d50d8e520af7f8611c86a741c22f9b
+      sha256 recalculé    : 29ec1ee9ea6e9d060cc89d646db2d818e3d50d8e520af7f8611c86a741c22f9b
+  [6] Compteur anti-retour : OK
+      règle              : la version doit être strictement supérieure au compteur
+      version de l'image : 5
+      compteur           : 0
+  [7] Installation : OK
+      règle            : écriture atomique du slot, puis du compteur (fichier temporaire puis remplacement)
+      slot écrit       : 29 octets : b'FIRMWARE v5 : faille corrigee'
+      nouveau compteur : 5
+  [8] État de l'objet après : INFO
+      compteur de version : 5
+      min_epoch           : 0
+      slot                : 29 octets : b'FIRMWARE v5 : faille corrigee'
+Installation de la v5 légitime : ACCEPTÉ (version 5)
+> Présentation 2 : rejeu de la v1 telle quelle
+  [0] État de l'objet avant : INFO
+      compteur de version : 5
+      min_epoch           : 0
+      slot                : 29 octets : b'FIRMWARE v5 : faille corrigee'
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 145 octets
+      en-tête lu                 : magic b'SBPQ', fmt 1, alg 1 (ED25519), version 1, size 33
+      sha256 annoncé             : 720900eebc72bd0340a27a24f8c0771f4d431274adbce80d5551eb2e3d0f1a94
+      certificat                 : absent (fmt=1)
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 78 (33 octets)
+      longueur de la signature 1 : octets 79 à 80 (2 octets)
+      signature 1                : octets 81 à 144 (64 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'any' n'accepte que les signatures simples
+      alg annoncé           : 1 (ED25519)
+      algorithmes autorisés : 1 (ED25519), 2 (MLDSA44), 3 (MLDSA65)
+  [3] Certificat : OK
+      règle          : sans clé racine configurée, une image avec certificat (fmt=2) est refusée
+      clé racine     : aucune : clés de signature fournies directement
+      fmt de l'image : 1
+  [4] Signatures sur l'en-tête : OK
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 01 01 00 00)
+      signatures attendues : 1 : ED25519 (64 octets)
+      signatures reçues    : 1 (64 octets)
+      clé publique         : ED25519 32 octets, début 79 88 82 be 13 10 93 b6
+      signature ED25519    : valide (64 octets, début a5 45 3e da cd aa 48 cd) en 0.18 ms
+      durée                : 0.20 ms
+  [5] Empreinte SHA-256 du contenu : OK
+      règle               : le SHA-256 recalculé du contenu doit être égal au champ sha256 de l'en-tête
+      contenu             : 33 octets : b'FIRMWARE v1 : contient une faille'
+      sha256 de l'en-tête : 720900eebc72bd0340a27a24f8c0771f4d431274adbce80d5551eb2e3d0f1a94
+      sha256 recalculé    : 720900eebc72bd0340a27a24f8c0771f4d431274adbce80d5551eb2e3d0f1a94
+  [6] Compteur anti-retour : ÉCHEC
+      règle              : la version doit être strictement supérieure au compteur
+      version de l'image : 1
+      compteur           : 5
+      code               : E_VERSION
+      raison             : Version 1 inférieure ou égale au compteur actuel (5).
+      suite              : les contrôles suivants ne sont pas exécutés ; l'état de l'objet n'est pas modifié
+  [8] État de l'objet après : INFO
+      compteur de version : 5
+      min_epoch           : 0
+      slot                : 29 octets : b'FIRMWARE v5 : faille corrigee'
+Rejeu de la v1 telle quelle : REFUS E_VERSION
+> Présentation 3 : v1 avec le champ version réécrit en 6
+  [0] État de l'objet avant : INFO
+      compteur de version : 5
+      min_epoch           : 0
+      slot                : 29 octets : b'FIRMWARE v5 : faille corrigee'
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 145 octets
+      en-tête lu                 : magic b'SBPQ', fmt 1, alg 1 (ED25519), version 6, size 33
+      sha256 annoncé             : 720900eebc72bd0340a27a24f8c0771f4d431274adbce80d5551eb2e3d0f1a94
+      certificat                 : absent (fmt=1)
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 78 (33 octets)
+      longueur de la signature 1 : octets 79 à 80 (2 octets)
+      signature 1                : octets 81 à 144 (64 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'any' n'accepte que les signatures simples
+      alg annoncé           : 1 (ED25519)
+      algorithmes autorisés : 1 (ED25519), 2 (MLDSA44), 3 (MLDSA65)
+  [3] Certificat : OK
+      règle          : sans clé racine configurée, une image avec certificat (fmt=2) est refusée
+      clé racine     : aucune : clés de signature fournies directement
+      fmt de l'image : 1
+  [4] Signatures sur l'en-tête : ÉCHEC
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 01 01 00 00)
+      signatures attendues : 1 : ED25519 (64 octets)
+      signatures reçues    : 1 (64 octets)
+      clé publique         : ED25519 32 octets, début 79 88 82 be 13 10 93 b6
+      signature ED25519    : INVALIDE (64 octets, début a5 45 3e da cd aa 48 cd) en 0.16 ms
+      durée                : 0.18 ms
+      code                 : E_SIG
+      raison               : Signature ED25519 invalide sur l'en-tête de 46 octets.
+      suite                : les contrôles suivants ne sont pas exécutés ; l'état de l'objet n'est pas modifié
+  [8] État de l'objet après : INFO
+      compteur de version : 5
+      min_epoch           : 0
+      slot                : 29 octets : b'FIRMWARE v5 : faille corrigee'
+Rejeu de la v1 avec le champ version modifié en 6 : REFUS E_SIG
+--- Conclusion ---
+DÉFENSE RÉUSSIE : le firmware v1 n'a pas été installé. Contenu du slot : b'FIRMWARE v5 : faille corrigee'
+Rejeu tel quel : E_VERSION (Version 1 inférieure ou égale au compteur actuel (5).) ; version réécrite : E_SIG (Signature ED25519 invalide sur l'en-tête de 46 octets.)
+Les 46 octets vérifiés contiennent 00 00 00 06 alors que la signature porte sur 00 00 00 01 : toute modification de l'en-tête casse la signature.
+
+=== SCÉNARIO 3 : Rétrogradation d'algorithme face à la politique hybride (M4) ===
+--- Ce que fait l'attaquant ---
+Le constructeur signe la v3 en hybride (deux signatures sur l'en-tête) :
+  [1] Lecture du firmware : OK
+      taille               : 11 octets
+      contenu              : 11 octets : b'FIRMWARE v3'
+      début en hexadécimal : 46 49 52 4d 57 41 52 45
+  [2] Calcul du SHA-256 du contenu : OK
+      sha256 : c29f51929645cdf16c4345a212c228ee5caa20415d79e6d38a3932c5a784cc2c
+      rôle   : lie le contenu à l'en-tête : signer l'en-tête revient à signer le contenu
+  [3] Construction de l'en-tête (46 octets) : OK
+      octets  0 à  3 magic   : 53 42 50 51  = b'SBPQ'
+      octet    4 fmt         : 01  = 1
+      octet    5 alg         : 04  = 4 (HYB_ED_MLDSA44)
+      octets  6 à  9 version : 00 00 00 03  = 3
+      octets 10 à 13 size    : 00 00 00 0b  = 11
+      octets 14 à 45 sha256  : c2 9f 51 92 96 45 cd f1 6c 43 45 a2 12 c2 28 ee 5c aa 20 41 5d 79 e6 d3 8a 39 32 c5 a7 84 cc 2c
+      en-tête complet        : 53 42 50 51 01 04 00 00 00 03 00 00 00 0b c2 9f 51 92 96 45 cd f1 6c 43 45 a2 12 c2 28 ee 5c aa 20 41 5d 79 e6 d3 8a 39 32 c5 a7 84 cc 2c
+  [4] Message signé : OK
+      message    : les 46 octets de l'en-tête
+      algorithme : 4 (HYB_ED_MLDSA44)
+      certificat : aucun (fmt=1)
+  [5] Signature 1/2 : ED25519 : OK
+      algorithme                         : ED25519
+      taille de la clé publique associée : 32 octets
+      taille de la signature             : 64 octets
+      signature                          : 64 octets, début 24 4a 35 f5 00 aa eb cc
+      durée                              : 0.06 ms
+  [5] Signature 2/2 : MLDSA44 : OK
+      algorithme                         : MLDSA44
+      taille de la clé publique associée : 1312 octets
+      taille de la signature             : 2420 octets
+      signature                          : 2420 octets, début cb aa 28 11 7e ae 12 dc
+      durée                              : 40.12 ms
+  [6] Assemblage de l'image : OK
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 56 (11 octets)
+      longueur de la signature 1 : octets 57 à 58 (2 octets)
+      signature 1                : octets 59 à 122 (64 octets)
+      longueur de la signature 2 : octets 123 à 124 (2 octets)
+      signature 2                : octets 125 à 2544 (2420 octets)
+      taille de l'image écrite   : 2545 octets
+L'attaquant veut faire accepter une protection plus faible que l'hybride :
+  image Ed25519 seule (vraie signature, ancien algorithme) : alg annoncé 1 (ED25519), 1 signature(s) (64 octets)
+  image hybride privée de sa signature ML-DSA : alg annoncé 4 (HYB_ED_MLDSA44), 1 signature(s) (64 octets)
+  image hybride privée de sa signature Ed25519 : alg annoncé 4 (HYB_ED_MLDSA44), 1 signature(s) (2420 octets)
+  image hybride dont le champ alg est réécrit : alg annoncé 1 (ED25519), 2 signature(s) (64 + 2420 octets)
+  octet 5 (champ alg) : 04  ->  01
+--- Ce que voit le bootloader ---
+Objet exigeant l'hybride, en version 0
+> Présentation 1 : image hybride légitime v2
+  [0] État de l'objet avant : INFO
+      compteur de version : 0
+      min_epoch           : 0
+      slot                : vide (aucun firmware installé)
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 2553 octets
+      en-tête lu                 : magic b'SBPQ', fmt 1, alg 4 (HYB_ED_MLDSA44), version 2, size 19
+      sha256 annoncé             : 3b74a05cb767baa98941b1e54eb2f51bc7a950529fe8a715434d82b6fa73b462
+      certificat                 : absent (fmt=1)
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 64 (19 octets)
+      longueur de la signature 1 : octets 65 à 66 (2 octets)
+      signature 1                : octets 67 à 130 (64 octets)
+      longueur de la signature 2 : octets 131 à 132 (2 octets)
+      signature 2                : octets 133 à 2552 (2420 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 4 (HYB_ED_MLDSA44)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+  [3] Certificat : OK
+      règle          : sans clé racine configurée, une image avec certificat (fmt=2) est refusée
+      clé racine     : aucune : clés de signature fournies directement
+      fmt de l'image : 1
+  [4] Signatures sur l'en-tête : OK
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 01 04 00 00)
+      signatures attendues : 2 : ED25519 (64 octets) puis MLDSA44 (2420 octets)
+      signatures reçues    : 2 (64 + 2420 octets)
+      clé publique Ed25519 : 32 octets, début 92 cd 47 7c 16 9e ec 84
+      clé publique MLDSA44 : 1312 octets, début 9b b2 bc 01 81 6c 64 c5
+      évaluation           : les deux vérifications sont calculées, sans court-circuit
+      signature ED25519    : valide en 0.15 ms
+      signature MLDSA44    : valide en 4.85 ms
+      durée                : 5.03 ms
+  [5] Empreinte SHA-256 du contenu : OK
+      règle               : le SHA-256 recalculé du contenu doit être égal au champ sha256 de l'en-tête
+      contenu             : 19 octets : b'FIRMWARE HYBRIDE v2'
+      sha256 de l'en-tête : 3b74a05cb767baa98941b1e54eb2f51bc7a950529fe8a715434d82b6fa73b462
+      sha256 recalculé    : 3b74a05cb767baa98941b1e54eb2f51bc7a950529fe8a715434d82b6fa73b462
+  [6] Compteur anti-retour : OK
+      règle              : la version doit être strictement supérieure au compteur
+      version de l'image : 2
+      compteur           : 0
+  [7] Installation : OK
+      règle            : écriture atomique du slot, puis du compteur (fichier temporaire puis remplacement)
+      slot écrit       : 19 octets : b'FIRMWARE HYBRIDE v2'
+      nouveau compteur : 2
+  [8] État de l'objet après : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 19 octets : b'FIRMWARE HYBRIDE v2'
+Image hybride légitime v2 : ACCEPTÉ (version 2)
+> Présentation 2 : image Ed25519 seule v3
+  [0] État de l'objet avant : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 19 octets : b'FIRMWARE HYBRIDE v2'
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 123 octets
+      en-tête lu                 : magic b'SBPQ', fmt 1, alg 1 (ED25519), version 3, size 11
+      sha256 annoncé             : c29f51929645cdf16c4345a212c228ee5caa20415d79e6d38a3932c5a784cc2c
+      certificat                 : absent (fmt=1)
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 56 (11 octets)
+      longueur de la signature 1 : octets 57 à 58 (2 octets)
+      signature 1                : octets 59 à 122 (64 octets)
+  [2] Politique d'algorithme : ÉCHEC
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 1 (ED25519)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+      code                  : E_ALG
+      raison                : Algorithme 1 refusé par la politique 'hybrid' (attendu : 4 ou 5).
+      suite                 : les contrôles suivants ne sont pas exécutés ; l'état de l'objet n'est pas modifié
+  [8] État de l'objet après : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 19 octets : b'FIRMWARE HYBRIDE v2'
+Image Ed25519 seule légitime v3 : REFUS E_ALG
+> Présentation 3 : image hybride v3 sans la signature ML-DSA
+  [0] État de l'objet avant : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 19 octets : b'FIRMWARE HYBRIDE v2'
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 123 octets
+      en-tête lu                 : magic b'SBPQ', fmt 1, alg 4 (HYB_ED_MLDSA44), version 3, size 11
+      sha256 annoncé             : c29f51929645cdf16c4345a212c228ee5caa20415d79e6d38a3932c5a784cc2c
+      certificat                 : absent (fmt=1)
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 56 (11 octets)
+      longueur de la signature 1 : octets 57 à 58 (2 octets)
+      signature 1                : octets 59 à 122 (64 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 4 (HYB_ED_MLDSA44)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+  [3] Certificat : OK
+      règle          : sans clé racine configurée, une image avec certificat (fmt=2) est refusée
+      clé racine     : aucune : clés de signature fournies directement
+      fmt de l'image : 1
+  [4] Signatures sur l'en-tête : ÉCHEC
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 01 04 00 00)
+      signatures attendues : 2 : ED25519 (64 octets) puis MLDSA44 (2420 octets)
+      signatures reçues    : 1 (64 octets)
+      clé publique Ed25519 : 32 octets, début 92 cd 47 7c 16 9e ec 84
+      clé publique MLDSA44 : 1312 octets, début 9b b2 bc 01 81 6c 64 c5
+      durée                : 0.01 ms
+      code                 : E_SIG
+      raison               : Nombre de signatures invalide en mode hybride : 1 (attendu : 2).
+      suite                : les contrôles suivants ne sont pas exécutés ; l'état de l'objet n'est pas modifié
+  [8] État de l'objet après : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 19 octets : b'FIRMWARE HYBRIDE v2'
+Image hybride v3 sans la signature ML-DSA : REFUS E_SIG
+> Présentation 4 : image hybride v3 sans la signature Ed25519
+  [0] État de l'objet avant : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 19 octets : b'FIRMWARE HYBRIDE v2'
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 2479 octets
+      en-tête lu                 : magic b'SBPQ', fmt 1, alg 4 (HYB_ED_MLDSA44), version 3, size 11
+      sha256 annoncé             : c29f51929645cdf16c4345a212c228ee5caa20415d79e6d38a3932c5a784cc2c
+      certificat                 : absent (fmt=1)
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 56 (11 octets)
+      longueur de la signature 1 : octets 57 à 58 (2 octets)
+      signature 1                : octets 59 à 2478 (2420 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 4 (HYB_ED_MLDSA44)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+  [3] Certificat : OK
+      règle          : sans clé racine configurée, une image avec certificat (fmt=2) est refusée
+      clé racine     : aucune : clés de signature fournies directement
+      fmt de l'image : 1
+  [4] Signatures sur l'en-tête : ÉCHEC
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 01 04 00 00)
+      signatures attendues : 2 : ED25519 (64 octets) puis MLDSA44 (2420 octets)
+      signatures reçues    : 1 (2420 octets)
+      clé publique Ed25519 : 32 octets, début 92 cd 47 7c 16 9e ec 84
+      clé publique MLDSA44 : 1312 octets, début 9b b2 bc 01 81 6c 64 c5
+      durée                : 0.01 ms
+      code                 : E_SIG
+      raison               : Nombre de signatures invalide en mode hybride : 1 (attendu : 2).
+      suite                : les contrôles suivants ne sont pas exécutés ; l'état de l'objet n'est pas modifié
+  [8] État de l'objet après : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 19 octets : b'FIRMWARE HYBRIDE v2'
+Image hybride v3 sans la signature Ed25519 : REFUS E_SIG
+> Présentation 5 : image hybride v3 déclarée Ed25519
+  [0] État de l'objet avant : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 19 octets : b'FIRMWARE HYBRIDE v2'
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 2545 octets
+      en-tête lu                 : magic b'SBPQ', fmt 1, alg 1 (ED25519), version 3, size 11
+      sha256 annoncé             : c29f51929645cdf16c4345a212c228ee5caa20415d79e6d38a3932c5a784cc2c
+      certificat                 : absent (fmt=1)
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 56 (11 octets)
+      longueur de la signature 1 : octets 57 à 58 (2 octets)
+      signature 1                : octets 59 à 122 (64 octets)
+      longueur de la signature 2 : octets 123 à 124 (2 octets)
+      signature 2                : octets 125 à 2544 (2420 octets)
+  [2] Politique d'algorithme : ÉCHEC
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 1 (ED25519)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+      code                  : E_ALG
+      raison                : Algorithme 1 refusé par la politique 'hybrid' (attendu : 4 ou 5).
+      suite                 : les contrôles suivants ne sont pas exécutés ; l'état de l'objet n'est pas modifié
+  [8] État de l'objet après : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 19 octets : b'FIRMWARE HYBRIDE v2'
+Image hybride v3 déclarée Ed25519 (champ alg modifié) : REFUS E_ALG
+--- Conclusion ---
+DÉFENSE RÉUSSIE : aucune rétrogradation n'a été acceptée.
+La politique est fixée dans l'objet, pas lue dans l'image. Codes obtenus : Ed25519 seule E_ALG, sans ML-DSA E_SIG, sans Ed25519 E_SIG, alg réécrit E_ALG.
+État final : version 2 (seule la v2 est installée).
+
+=== SCÉNARIO 4 : Fuite de clé, révocation par min_epoch et rotation (M7, M8) ===
+--- Ce que fait l'attaquant ---
+Racine hors ligne : Ed25519 32 octets, début 3c a2 7a cf 79 b6 7e 97 ; ML-DSA 1312 octets, début d9 33 c6 72 a1 52 35 b7
+Certificat A : epoch 1, 3841 octets, signé par la racine
+L'attaquant vole la clé de signature A et signe ses propres firmwares v3 puis v4 ;
+ses images portent le certificat A, authentique : seule l'epoch permet de les écarter.
+--- Ce que voit le bootloader ---
+  objet 1 : compteur 0, min_epoch 0, slot vide
+  objet 2 : compteur 0, min_epoch 0, slot vide
+> firmware v2 signé par A -> objet 1
+  [0] État de l'objet avant : INFO
+      compteur de version : 0
+      min_epoch           : 0
+      slot                : vide (aucun firmware installé)
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 6397 octets
+      en-tête lu                 : magic b'SBPQ', fmt 2, alg 4 (HYB_ED_MLDSA44), version 2, size 20
+      sha256 annoncé             : d44cf1dd572b79a2cb5b919e28f6175b6aa91d9ef8d3aff77991bce5f2d8fd00
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 65 (20 octets)
+      longueur du certificat     : octets 66 à 67 (2 octets)
+      certificat                 : octets 68 à 3908 (3841 octets)
+      longueur de la signature 1 : octets 3909 à 3910 (2 octets)
+      signature 1                : octets 3911 à 3974 (64 octets)
+      longueur de la signature 2 : octets 3975 à 3976 (2 octets)
+      signature 2                : octets 3977 à 6396 (2420 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 4 (HYB_ED_MLDSA44)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+  [3] Certificat : OK
+      règle                            : la racine doit avoir signé le certificat (Ed25519 et ML-DSA), son alg doit être celui de l'en-tête et son epoch au moins égal à min_epoch
+      fmt de l'image                   : 2
+      racine Ed25519                   : 32 octets, début 3c a2 7a cf 79 b6 7e 97
+      racine ML-DSA                    : 1312 octets, début d9 33 c6 72 a1 52 35 b7
+      certificat                       : 3841 octets
+      signature racine ED25519         : valide en 0.15 ms
+      signature racine MLDSA44         : valide en 6.43 ms
+      durée                            : 6.64 ms
+      alg du certificat / de l'en-tête : 4 / 4
+      epoch du certificat / min_epoch  : 1 / 0
+      clés de signature                : celles du certificat (key_id 1)
+  [4] Signatures sur l'en-tête : OK
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 02 04 00 00)
+      signatures attendues : 2 : ED25519 (64 octets) puis MLDSA44 (2420 octets)
+      signatures reçues    : 2 (64 + 2420 octets)
+      clé publique Ed25519 : 32 octets, début a9 05 f8 1e 91 20 37 3a
+      clé publique MLDSA44 : 1312 octets, début 3b 45 43 f7 cf 82 ac 54
+      évaluation           : les deux vérifications sont calculées, sans court-circuit
+      signature ED25519    : valide en 0.15 ms
+      signature MLDSA44    : valide en 4.89 ms
+      durée                : 5.06 ms
+  [5] Empreinte SHA-256 du contenu : OK
+      règle               : le SHA-256 recalculé du contenu doit être égal au champ sha256 de l'en-tête
+      contenu             : 20 octets : b'firmware v2 legitime'
+      sha256 de l'en-tête : d44cf1dd572b79a2cb5b919e28f6175b6aa91d9ef8d3aff77991bce5f2d8fd00
+      sha256 recalculé    : d44cf1dd572b79a2cb5b919e28f6175b6aa91d9ef8d3aff77991bce5f2d8fd00
+  [6] Compteur anti-retour : OK
+      règle              : la version doit être strictement supérieure au compteur
+      version de l'image : 2
+      compteur           : 0
+  [7] Installation : OK
+      règle            : écriture atomique du slot, puis du compteur (fichier temporaire puis remplacement)
+      slot écrit       : 20 octets : b'firmware v2 legitime'
+      nouveau compteur : 2
+  [8] État de l'objet après : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 20 octets : b'firmware v2 legitime'
+  résultat : ACCEPTÉ (version 2)
+  objet 1 : compteur 2, min_epoch 0, slot 20 octets : b'firmware v2 legitime'
+  objet 2 : compteur 0, min_epoch 0, slot vide
+> firmware v2 signé par A -> objet 2
+  [0] État de l'objet avant : INFO
+      compteur de version : 0
+      min_epoch           : 0
+      slot                : vide (aucun firmware installé)
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 6397 octets
+      en-tête lu                 : magic b'SBPQ', fmt 2, alg 4 (HYB_ED_MLDSA44), version 2, size 20
+      sha256 annoncé             : d44cf1dd572b79a2cb5b919e28f6175b6aa91d9ef8d3aff77991bce5f2d8fd00
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 65 (20 octets)
+      longueur du certificat     : octets 66 à 67 (2 octets)
+      certificat                 : octets 68 à 3908 (3841 octets)
+      longueur de la signature 1 : octets 3909 à 3910 (2 octets)
+      signature 1                : octets 3911 à 3974 (64 octets)
+      longueur de la signature 2 : octets 3975 à 3976 (2 octets)
+      signature 2                : octets 3977 à 6396 (2420 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 4 (HYB_ED_MLDSA44)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+  [3] Certificat : OK
+      règle                            : la racine doit avoir signé le certificat (Ed25519 et ML-DSA), son alg doit être celui de l'en-tête et son epoch au moins égal à min_epoch
+      fmt de l'image                   : 2
+      racine Ed25519                   : 32 octets, début 3c a2 7a cf 79 b6 7e 97
+      racine ML-DSA                    : 1312 octets, début d9 33 c6 72 a1 52 35 b7
+      certificat                       : 3841 octets
+      signature racine ED25519         : valide en 0.15 ms
+      signature racine MLDSA44         : valide en 5.04 ms
+      durée                            : 5.23 ms
+      alg du certificat / de l'en-tête : 4 / 4
+      epoch du certificat / min_epoch  : 1 / 0
+      clés de signature                : celles du certificat (key_id 1)
+  [4] Signatures sur l'en-tête : OK
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 02 04 00 00)
+      signatures attendues : 2 : ED25519 (64 octets) puis MLDSA44 (2420 octets)
+      signatures reçues    : 2 (64 + 2420 octets)
+      clé publique Ed25519 : 32 octets, début a9 05 f8 1e 91 20 37 3a
+      clé publique MLDSA44 : 1312 octets, début 3b 45 43 f7 cf 82 ac 54
+      évaluation           : les deux vérifications sont calculées, sans court-circuit
+      signature ED25519    : valide en 0.13 ms
+      signature MLDSA44    : valide en 5.51 ms
+      durée                : 5.66 ms
+  [5] Empreinte SHA-256 du contenu : OK
+      règle               : le SHA-256 recalculé du contenu doit être égal au champ sha256 de l'en-tête
+      contenu             : 20 octets : b'firmware v2 legitime'
+      sha256 de l'en-tête : d44cf1dd572b79a2cb5b919e28f6175b6aa91d9ef8d3aff77991bce5f2d8fd00
+      sha256 recalculé    : d44cf1dd572b79a2cb5b919e28f6175b6aa91d9ef8d3aff77991bce5f2d8fd00
+  [6] Compteur anti-retour : OK
+      règle              : la version doit être strictement supérieure au compteur
+      version de l'image : 2
+      compteur           : 0
+  [7] Installation : OK
+      règle            : écriture atomique du slot, puis du compteur (fichier temporaire puis remplacement)
+      slot écrit       : 20 octets : b'firmware v2 legitime'
+      nouveau compteur : 2
+  [8] État de l'objet après : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 20 octets : b'firmware v2 legitime'
+  résultat : ACCEPTÉ (version 2)
+  objet 1 : compteur 2, min_epoch 0, slot 20 octets : b'firmware v2 legitime'
+  objet 2 : compteur 2, min_epoch 0, slot 20 octets : b'firmware v2 legitime'
+> firmware MALVEILLANT v3 signé par A (clé volée) -> objet 1
+  [0] État de l'objet avant : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 20 octets : b'firmware v2 legitime'
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 6400 octets
+      en-tête lu                 : magic b'SBPQ', fmt 2, alg 4 (HYB_ED_MLDSA44), version 3, size 23
+      sha256 annoncé             : 8d64ac5c4f204f057d5d9b3cde6a44ad0f53ea076495be0715b89509187be225
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 68 (23 octets)
+      longueur du certificat     : octets 69 à 70 (2 octets)
+      certificat                 : octets 71 à 3911 (3841 octets)
+      longueur de la signature 1 : octets 3912 à 3913 (2 octets)
+      signature 1                : octets 3914 à 3977 (64 octets)
+      longueur de la signature 2 : octets 3978 à 3979 (2 octets)
+      signature 2                : octets 3980 à 6399 (2420 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 4 (HYB_ED_MLDSA44)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+  [3] Certificat : OK
+      règle                            : la racine doit avoir signé le certificat (Ed25519 et ML-DSA), son alg doit être celui de l'en-tête et son epoch au moins égal à min_epoch
+      fmt de l'image                   : 2
+      racine Ed25519                   : 32 octets, début 3c a2 7a cf 79 b6 7e 97
+      racine ML-DSA                    : 1312 octets, début d9 33 c6 72 a1 52 35 b7
+      certificat                       : 3841 octets
+      signature racine ED25519         : valide en 0.15 ms
+      signature racine MLDSA44         : valide en 8.89 ms
+      durée                            : 9.07 ms
+      alg du certificat / de l'en-tête : 4 / 4
+      epoch du certificat / min_epoch  : 1 / 0
+      clés de signature                : celles du certificat (key_id 1)
+  [4] Signatures sur l'en-tête : OK
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 02 04 00 00)
+      signatures attendues : 2 : ED25519 (64 octets) puis MLDSA44 (2420 octets)
+      signatures reçues    : 2 (64 + 2420 octets)
+      clé publique Ed25519 : 32 octets, début a9 05 f8 1e 91 20 37 3a
+      clé publique MLDSA44 : 1312 octets, début 3b 45 43 f7 cf 82 ac 54
+      évaluation           : les deux vérifications sont calculées, sans court-circuit
+      signature ED25519    : valide en 0.17 ms
+      signature MLDSA44    : valide en 5.25 ms
+      durée                : 5.44 ms
+  [5] Empreinte SHA-256 du contenu : OK
+      règle               : le SHA-256 recalculé du contenu doit être égal au champ sha256 de l'en-tête
+      contenu             : 23 octets : b'firmware MALVEILLANT v3'
+      sha256 de l'en-tête : 8d64ac5c4f204f057d5d9b3cde6a44ad0f53ea076495be0715b89509187be225
+      sha256 recalculé    : 8d64ac5c4f204f057d5d9b3cde6a44ad0f53ea076495be0715b89509187be225
+  [6] Compteur anti-retour : OK
+      règle              : la version doit être strictement supérieure au compteur
+      version de l'image : 3
+      compteur           : 2
+  [7] Installation : OK
+      règle            : écriture atomique du slot, puis du compteur (fichier temporaire puis remplacement)
+      slot écrit       : 23 octets : b'firmware MALVEILLANT v3'
+      nouveau compteur : 3
+  [8] État de l'objet après : INFO
+      compteur de version : 3
+      min_epoch           : 0
+      slot                : 23 octets : b'firmware MALVEILLANT v3'
+  résultat : ACCEPTÉ (version 3)
+  objet 1 : compteur 3, min_epoch 0, slot 23 octets : b'firmware MALVEILLANT v3'
+  objet 2 : compteur 2, min_epoch 0, slot 20 octets : b'firmware v2 legitime'
+> Révocation signée par la racine (2498 octets, new_min_epoch 2) -> objet 1 : OK, min_epoch 0 -> 2
+  objet 1 : compteur 3, min_epoch 2, slot 23 octets : b'firmware MALVEILLANT v3'
+  objet 2 : compteur 2, min_epoch 0, slot 20 octets : b'firmware v2 legitime'
+> firmware MALVEILLANT v4 signé par A -> objet 1
+  [0] État de l'objet avant : INFO
+      compteur de version : 3
+      min_epoch           : 2
+      slot                : 23 octets : b'firmware MALVEILLANT v3'
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 6400 octets
+      en-tête lu                 : magic b'SBPQ', fmt 2, alg 4 (HYB_ED_MLDSA44), version 4, size 23
+      sha256 annoncé             : b9881912391245ac3669af82763dfcb420998da357591078fb432a05566a9b33
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 68 (23 octets)
+      longueur du certificat     : octets 69 à 70 (2 octets)
+      certificat                 : octets 71 à 3911 (3841 octets)
+      longueur de la signature 1 : octets 3912 à 3913 (2 octets)
+      signature 1                : octets 3914 à 3977 (64 octets)
+      longueur de la signature 2 : octets 3978 à 3979 (2 octets)
+      signature 2                : octets 3980 à 6399 (2420 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 4 (HYB_ED_MLDSA44)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+  [3] Certificat : ÉCHEC
+      règle                            : la racine doit avoir signé le certificat (Ed25519 et ML-DSA), son alg doit être celui de l'en-tête et son epoch au moins égal à min_epoch
+      fmt de l'image                   : 2
+      racine Ed25519                   : 32 octets, début 3c a2 7a cf 79 b6 7e 97
+      racine ML-DSA                    : 1312 octets, début d9 33 c6 72 a1 52 35 b7
+      certificat                       : 3841 octets
+      signature racine ED25519         : valide en 0.14 ms
+      signature racine MLDSA44         : valide en 4.84 ms
+      durée                            : 5.00 ms
+      alg du certificat / de l'en-tête : 4 / 4
+      epoch du certificat / min_epoch  : 1 / 2
+      code                             : E_REVOKED
+      raison                           : Epoch du certificat (1) inférieur à min_epoch (2).
+      suite                            : les contrôles suivants ne sont pas exécutés ; l'état de l'objet n'est pas modifié
+  [8] État de l'objet après : INFO
+      compteur de version : 3
+      min_epoch           : 2
+      slot                : 23 octets : b'firmware MALVEILLANT v3'
+  résultat : REFUS E_REVOKED
+  objet 1 : compteur 3, min_epoch 2, slot 23 octets : b'firmware MALVEILLANT v3'
+  objet 2 : compteur 2, min_epoch 0, slot 20 octets : b'firmware v2 legitime'
+Rotation : certificat B, epoch 2, 3841 octets, émis par la racine
+> firmware v4 légitime signé par B -> objet 1
+  [0] État de l'objet avant : INFO
+      compteur de version : 3
+      min_epoch           : 2
+      slot                : 23 octets : b'firmware MALVEILLANT v3'
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 6397 octets
+      en-tête lu                 : magic b'SBPQ', fmt 2, alg 4 (HYB_ED_MLDSA44), version 4, size 20
+      sha256 annoncé             : 010478bc1fb50c4204ca56abda8e6c21271ffc4a2d108f944aa012af5a69e19f
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 65 (20 octets)
+      longueur du certificat     : octets 66 à 67 (2 octets)
+      certificat                 : octets 68 à 3908 (3841 octets)
+      longueur de la signature 1 : octets 3909 à 3910 (2 octets)
+      signature 1                : octets 3911 à 3974 (64 octets)
+      longueur de la signature 2 : octets 3975 à 3976 (2 octets)
+      signature 2                : octets 3977 à 6396 (2420 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 4 (HYB_ED_MLDSA44)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+  [3] Certificat : OK
+      règle                            : la racine doit avoir signé le certificat (Ed25519 et ML-DSA), son alg doit être celui de l'en-tête et son epoch au moins égal à min_epoch
+      fmt de l'image                   : 2
+      racine Ed25519                   : 32 octets, début 3c a2 7a cf 79 b6 7e 97
+      racine ML-DSA                    : 1312 octets, début d9 33 c6 72 a1 52 35 b7
+      certificat                       : 3841 octets
+      signature racine ED25519         : valide en 0.36 ms
+      signature racine MLDSA44         : valide en 15.55 ms
+      durée                            : 15.98 ms
+      alg du certificat / de l'en-tête : 4 / 4
+      epoch du certificat / min_epoch  : 2 / 2
+      clés de signature                : celles du certificat (key_id 2)
+  [4] Signatures sur l'en-tête : OK
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 02 04 00 00)
+      signatures attendues : 2 : ED25519 (64 octets) puis MLDSA44 (2420 octets)
+      signatures reçues    : 2 (64 + 2420 octets)
+      clé publique Ed25519 : 32 octets, début a6 91 d2 a1 28 ab df f5
+      clé publique MLDSA44 : 1312 octets, début 4f 8a 21 37 2d c7 fc aa
+      évaluation           : les deux vérifications sont calculées, sans court-circuit
+      signature ED25519    : valide en 0.16 ms
+      signature MLDSA44    : valide en 6.75 ms
+      durée                : 6.94 ms
+  [5] Empreinte SHA-256 du contenu : OK
+      règle               : le SHA-256 recalculé du contenu doit être égal au champ sha256 de l'en-tête
+      contenu             : 20 octets : b'firmware v4 legitime'
+      sha256 de l'en-tête : 010478bc1fb50c4204ca56abda8e6c21271ffc4a2d108f944aa012af5a69e19f
+      sha256 recalculé    : 010478bc1fb50c4204ca56abda8e6c21271ffc4a2d108f944aa012af5a69e19f
+  [6] Compteur anti-retour : OK
+      règle              : la version doit être strictement supérieure au compteur
+      version de l'image : 4
+      compteur           : 3
+  [7] Installation : OK
+      règle            : écriture atomique du slot, puis du compteur (fichier temporaire puis remplacement)
+      slot écrit       : 20 octets : b'firmware v4 legitime'
+      nouveau compteur : 4
+  [8] État de l'objet après : INFO
+      compteur de version : 4
+      min_epoch           : 2
+      slot                : 20 octets : b'firmware v4 legitime'
+  résultat : ACCEPTÉ (version 4)
+  objet 1 : compteur 4, min_epoch 2, slot 20 octets : b'firmware v4 legitime'
+  objet 2 : compteur 2, min_epoch 0, slot 20 octets : b'firmware v2 legitime'
+> firmware MALVEILLANT v4 signé par A -> objet 2
+  [0] État de l'objet avant : INFO
+      compteur de version : 2
+      min_epoch           : 0
+      slot                : 20 octets : b'firmware v2 legitime'
+  [1] Format de l'image : OK
+      règle                      : l'image doit suivre le format SBPQ : magic, fmt et alg connus, tailles annoncées cohérentes, aucun octet en trop
+      taille reçue               : 6400 octets
+      en-tête lu                 : magic b'SBPQ', fmt 2, alg 4 (HYB_ED_MLDSA44), version 4, size 23
+      sha256 annoncé             : b9881912391245ac3669af82763dfcb420998da357591078fb432a05566a9b33
+      en-tête                    : octets 0 à 45 (46 octets)
+      contenu                    : octets 46 à 68 (23 octets)
+      longueur du certificat     : octets 69 à 70 (2 octets)
+      certificat                 : octets 71 à 3911 (3841 octets)
+      longueur de la signature 1 : octets 3912 à 3913 (2 octets)
+      signature 1                : octets 3914 à 3977 (64 octets)
+      longueur de la signature 2 : octets 3978 à 3979 (2 octets)
+      signature 2                : octets 3980 à 6399 (2420 octets)
+  [2] Politique d'algorithme : OK
+      règle                 : la politique 'hybrid' n'accepte que les algorithmes hybrides
+      alg annoncé           : 4 (HYB_ED_MLDSA44)
+      algorithmes autorisés : 4 (HYB_ED_MLDSA44), 5 (HYB_ED_MLDSA65)
+  [3] Certificat : OK
+      règle                            : la racine doit avoir signé le certificat (Ed25519 et ML-DSA), son alg doit être celui de l'en-tête et son epoch au moins égal à min_epoch
+      fmt de l'image                   : 2
+      racine Ed25519                   : 32 octets, début 3c a2 7a cf 79 b6 7e 97
+      racine ML-DSA                    : 1312 octets, début d9 33 c6 72 a1 52 35 b7
+      certificat                       : 3841 octets
+      signature racine ED25519         : valide en 0.17 ms
+      signature racine MLDSA44         : valide en 5.06 ms
+      durée                            : 5.25 ms
+      alg du certificat / de l'en-tête : 4 / 4
+      epoch du certificat / min_epoch  : 1 / 0
+      clés de signature                : celles du certificat (key_id 1)
+  [4] Signatures sur l'en-tête : OK
+      règle                : chaque signature exigée doit être valide sur les 46 octets de l'en-tête
+      message vérifié      : les 46 octets de l'en-tête (début 53 42 50 51 02 04 00 00)
+      signatures attendues : 2 : ED25519 (64 octets) puis MLDSA44 (2420 octets)
+      signatures reçues    : 2 (64 + 2420 octets)
+      clé publique Ed25519 : 32 octets, début a9 05 f8 1e 91 20 37 3a
+      clé publique MLDSA44 : 1312 octets, début 3b 45 43 f7 cf 82 ac 54
+      évaluation           : les deux vérifications sont calculées, sans court-circuit
+      signature ED25519    : valide en 0.11 ms
+      signature MLDSA44    : valide en 6.42 ms
+      durée                : 6.56 ms
+  [5] Empreinte SHA-256 du contenu : OK
+      règle               : le SHA-256 recalculé du contenu doit être égal au champ sha256 de l'en-tête
+      contenu             : 23 octets : b'firmware MALVEILLANT v4'
+      sha256 de l'en-tête : b9881912391245ac3669af82763dfcb420998da357591078fb432a05566a9b33
+      sha256 recalculé    : b9881912391245ac3669af82763dfcb420998da357591078fb432a05566a9b33
+  [6] Compteur anti-retour : OK
+      règle              : la version doit être strictement supérieure au compteur
+      version de l'image : 4
+      compteur           : 2
+  [7] Installation : OK
+      règle            : écriture atomique du slot, puis du compteur (fichier temporaire puis remplacement)
+      slot écrit       : 23 octets : b'firmware MALVEILLANT v4'
+      nouveau compteur : 4
+  [8] État de l'objet après : INFO
+      compteur de version : 4
+      min_epoch           : 0
+      slot                : 23 octets : b'firmware MALVEILLANT v4'
+  résultat : ACCEPTÉ (version 4)
+  objet 1 : compteur 4, min_epoch 2, slot 20 octets : b'firmware v4 legitime'
+  objet 2 : compteur 4, min_epoch 0, slot 23 octets : b'firmware MALVEILLANT v4'
+--- Conclusion ---
+Objets 1 et 2 en version 0, racine hors ligne, certificat A (epoch 1) émis
+Objet 1, firmware v2 signé par A : ACCEPTÉ (version 2)
+Objet 2, firmware v2 signé par A : ACCEPTÉ (version 2)
+La clé de signature A fuite. Firmware malveillant v3 signé par A, objet 1 : ACCEPTÉ (version 3)
+La racine publie la révocation min_epoch = 2. Objet 1 l'applique : OK
+Firmware malveillant v4 signé par A, objet 1 : REFUS E_REVOKED
+Certificat B (epoch 2) émis par la racine. Firmware v4 légitime signé par B, objet 1 : ACCEPTÉ (version 4)
+Limite : l'objet 2 n'a pas reçu la révocation. Firmware malveillant v4 signé par A, objet 2 : ACCEPTÉ (version 4)
+La révocation protège l'objet qui l'a reçue ; un objet qui ne l'a pas reçue reste exposé.
+
+=== SCÉNARIO 5 : Tailles des clés, signatures et images (section 11) ===
+--- Ce que fait l'attaquant ---
+Aucun attaquant : ce scénario mesure ce que coûte la défense, sur de vraies images.
+--- Ce que voit le bootloader ---
+Octets reçus en plus du contenu (1000 octets), bloc par bloc, relus sur chaque image :
+  ED25519 sans certificat : 46 + 2 + 64 = 112
+      (en-tête + longueur de la signature 1 + signature 1)
+      vérification : image de 1112 octets - contenu de 1000 = 112
+  MLDSA44 sans certificat : 46 + 2 + 2420 = 2468
+      (en-tête + longueur de la signature 1 + signature 1)
+      vérification : image de 3468 octets - contenu de 1000 = 2468
+  MLDSA65 sans certificat : 46 + 2 + 3309 = 3357
+      (en-tête + longueur de la signature 1 + signature 1)
+      vérification : image de 4357 octets - contenu de 1000 = 3357
+  HYB_ED_MLDSA44 sans certificat : 46 + 2 + 64 + 2 + 2420 = 2534
+      (en-tête + longueur de la signature 1 + signature 1 + longueur de la signature 2 + signature 2)
+      vérification : image de 3534 octets - contenu de 1000 = 2534
+  HYB_ED_MLDSA44 avec certificat : 46 + 2 + 3841 + 2 + 64 + 2 + 2420 = 6377
+      (en-tête + longueur du certificat + certificat + longueur de la signature 1 + signature 1 + longueur de la signature 2 + signature 2)
+      vérification : image de 7377 octets - contenu de 1000 = 6377
+  HYB_ED_MLDSA65 sans certificat : 46 + 2 + 64 + 2 + 3309 = 3423
+      (en-tête + longueur de la signature 1 + signature 1 + longueur de la signature 2 + signature 2)
+      vérification : image de 4423 octets - contenu de 1000 = 3423
+  HYB_ED_MLDSA65 avec certificat : 46 + 2 + 5370 + 2 + 64 + 2 + 3309 = 8795
+      (en-tête + longueur du certificat + certificat + longueur de la signature 1 + signature 1 + longueur de la signature 2 + signature 2)
+      vérification : image de 9795 octets - contenu de 1000 = 8795
+--- Conclusion ---
+Tailles en octets (contenu de 1000 octets, mesurées sur de vraies images)
+Configuration   Clé publique  Signature  Surcoût sans cert.  Surcoût avec cert.
+ED25519         32            64         112                 aucun             
+MLDSA44         1312          2420       2468                aucun             
+MLDSA65         1952          3309       3357                aucun             
+HYB_ED_MLDSA44  1344          2484       2534                6377              
+HYB_ED_MLDSA65  1984          3373       3423                8795              
+
+Écrit : bench/results/sizes.csv
+Écrit : bench/results/sizes.png
+
+scénario 1 : OK
+scénario 2 : OK
+scénario 3 : OK
+scénario 4 : OK
+scénario 5 : OK

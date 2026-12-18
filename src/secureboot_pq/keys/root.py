@@ -6,7 +6,7 @@ import struct
 from typing import NamedTuple, Sequence
 
 from secureboot_pq.crypto import ED25519, MLDSA44, MLDSA65, SignatureScheme
-from secureboot_pq.crypto.hybrid import sign_hybrid, verify_hybrid
+from secureboot_pq.crypto.hybrid import VerifyReport, sign_hybrid, verify_hybrid
 
 ROOT_LEVELS: dict[int, SignatureScheme] = {44: MLDSA44, 65: MLDSA65}
 LEN_STRUCT = struct.Struct(">H")
@@ -44,8 +44,12 @@ def verify_root_signed(
     body_len: int,
     root_pk_ed: bytes,
     root_pk_ml: bytes,
+    report: VerifyReport | None = None,
 ) -> bytes | None:
-    """Vérifie corps + deux signatures racine ; retourne le corps si tout est valide, sinon None."""
+    """Vérifie corps + deux signatures racine ; retourne le corps si tout est valide, sinon None.
+
+    report (facultatif) reçoit le résultat de chaque signature racine (voir verify_hybrid).
+    """
     if not isinstance(blob, (bytes, bytearray)):
         return None
     if not isinstance(root_pk_ed, (bytes, bytearray)) or len(root_pk_ed) != ED25519.pk_size:
@@ -70,7 +74,7 @@ def verify_root_signed(
         sigs.append(data[offset : offset + sig_len])
         offset += sig_len
 
-    if not verify_hybrid(bytes(root_pk_ed), bytes(root_pk_ml), body, sigs, ml_scheme):
+    if not verify_hybrid(bytes(root_pk_ed), bytes(root_pk_ml), body, sigs, ml_scheme, report):
         return None
     return body
 

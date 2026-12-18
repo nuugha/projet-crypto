@@ -128,7 +128,10 @@ def pack_image(
 
 
 def unpack_image(blob: bytes) -> dict[str, Any]:
-    """Analyse strictement une image binaire et retourne ses champs sans vérification crypto."""
+    """Analyse strictement une image binaire et retourne ses champs sans vérification crypto.
+
+    La clé "layout" liste (nom du bloc, position, longueur) dans l'ordre du découpage.
+    """
     if not isinstance(blob, (bytes, bytearray)):
         raise FormatError(
             f"Image invalide : type bytes attendu (reçu : {type(blob).__name__})."
@@ -141,6 +144,7 @@ def unpack_image(blob: bytes) -> dict[str, Any]:
         )
 
     header = data[:HEADER_SIZE]
+    layout: list[tuple[str, int, int]] = [("en-tête", 0, HEADER_SIZE)]
     magic, fmt, alg, version, size, sha256_digest = HEADER_STRUCT.unpack(header)
 
     if magic != MAGIC:
@@ -160,6 +164,7 @@ def unpack_image(blob: bytes) -> dict[str, Any]:
             f"Contenu tronqué : {len(data) - offset} octets disponibles pour {size} annoncés."
         )
     payload = data[offset : offset + size]
+    layout.append(("contenu", offset, size))
     offset += size
 
     cert: bytes | None = None
@@ -167,6 +172,7 @@ def unpack_image(blob: bytes) -> dict[str, Any]:
         if offset + LEN_STRUCT.size > len(data):
             raise FormatError("Certificat absent ou longueur de certificat tronquée avec fmt=2.")
         (cert_len,) = LEN_STRUCT.unpack_from(data, offset)
+        layout.append(("longueur du certificat", offset, LEN_STRUCT.size))
         offset += LEN_STRUCT.size
         if cert_len == 0:
             raise FormatError("Certificat vide (longueur 0) avec fmt=2.")
@@ -175,6 +181,7 @@ def unpack_image(blob: bytes) -> dict[str, Any]:
                 f"Certificat tronqué : longueur {cert_len} dépasse la fin de l'image."
             )
         cert = data[offset : offset + cert_len]
+        layout.append(("certificat", offset, cert_len))
         offset += cert_len
 
     sigs: list[bytes] = []
@@ -184,6 +191,7 @@ def unpack_image(blob: bytes) -> dict[str, Any]:
                 "Octet en trop ou longueur de signature tronquée après la dernière signature."
             )
         (sig_len,) = LEN_STRUCT.unpack_from(data, offset)
+        layout.append((f"longueur de la signature {len(sigs) + 1}", offset, LEN_STRUCT.size))
         offset += LEN_STRUCT.size
         if sig_len == 0:
             raise FormatError("Signature de longueur nulle invalide.")
@@ -192,6 +200,7 @@ def unpack_image(blob: bytes) -> dict[str, Any]:
                 f"Signature tronquée : longueur {sig_len} dépasse la fin de l'image."
             )
         sigs.append(data[offset : offset + sig_len])
+        layout.append((f"signature {len(sigs)}", offset, sig_len))
         offset += sig_len
 
     return {
@@ -204,4 +213,5 @@ def unpack_image(blob: bytes) -> dict[str, Any]:
         "payload": payload,
         "cert": cert,
         "sigs": sigs,
+        "layout": layout,
     }

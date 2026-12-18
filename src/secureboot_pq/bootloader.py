@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import tempfile
+from time import perf_counter
 from typing import Sequence
 
 from secureboot_pq.crypto import ED25519 as SCHEME_ED25519
@@ -39,6 +40,19 @@ from secureboot_pq.image_format import (
     MLDSA44,
     MLDSA65,
     unpack_image,
+)
+from secureboot_pq.trace import (
+    ECHEC,
+    INFO,
+    NOT_EXECUTED,
+    OK,
+    TraceFn,
+    abbrev,
+    alg_label,
+    console_trace,
+    duration_ms,
+    layout_details,
+    preview,
 )
 
 DEFAULT_SLOT_PATH = Path("artifacts/slot.bin")
@@ -80,9 +94,17 @@ def _verify_single_signature(
     pk: bytes | tuple[bytes, bytes] | None,
     header: bytes,
     sigs: list[bytes],
+    info: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
-    """Vérifie une signature unique sur l'en-tête pour ED25519, MLDSA44 ou MLDSA65."""
+    """Vérifie une signature unique sur l'en-tête pour ED25519, MLDSA44 ou MLDSA65.
+
+    info (facultatif) reçoit les valeurs comparées pour la trace ; il n'influence pas le résultat.
+    """
     scheme = SINGLE_SCHEMES[alg]
+    if info is not None:
+        info["signatures attendues"] = f"1 : {scheme.name} ({scheme.sig_size} octets)"
+        info["signatures reçues"] = _sig_sizes(sigs)
+        info["clé publique"] = f"{scheme.name} {abbrev(pk)}"
     if len(sigs) != 1:
         return (
             False,
@@ -105,7 +127,14 @@ def _verify_single_signature(
             False,
             f"Taille de signature invalide pour {scheme.name} : {len(sig)} (attendu : {scheme.sig_size}).",
         )
-    if not scheme.verify(bytes(pk), header, sig):
+    t0 = perf_counter()
+    sig_valid = scheme.verify(bytes(pk), header, sig)
+    elapsed = perf_counter() - t0
+    if info is not None:
+        info[f"signature {scheme.name}"] = (
+            f"{'valide' if sig_valid else 'INVALIDE'} ({abbrev(sig)}) en {duration_ms(elapsed)}"
+        )
+    if not sig_valid:
         return (
             False,
             f"Signature {scheme.name} invalide sur l'en-tête de 46 octets.",
@@ -118,9 +147,24 @@ def _verify_hybrid_signatures(
     pk: bytes | tuple[bytes, bytes] | None,
     header: bytes,
     sigs: list[bytes],
+    info: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
-    """Vérifie les deux signatures (Ed25519 puis ML-DSA) sur l'en-tête de 46 octets."""
+    """Vérifie les deux signatures (Ed25519 puis ML-DSA) sur l'en-tête de 46 octets.
+
+    info (facultatif) reçoit les valeurs comparées pour la trace ; il n'influence pas le résultat.
+    """
     ml_scheme = HYBRID_ML_SCHEMES[alg]
+    if info is not None:
+        info["signatures attendues"] = (
+            f"2 : {SCHEME_ED25519.name} ({SCHEME_ED25519.sig_size} octets) "
+            f"puis {ml_scheme.name} ({ml_scheme.sig_size} octets)"
+        )
+        info["signatures reçues"] = _sig_sizes(sigs)
+        if isinstance(pk, (tuple, list)) and len(pk) == 2:
+            info["clé publique Ed25519"] = abbrev(pk[0])
+            info[f"clé publique {ml_scheme.name}"] = abbrev(pk[1])
+        else:
+            info["clés publiques"] = abbrev(pk)
     if pk is None:
         return (
             False,
@@ -157,12 +201,66 @@ def _verify_hybrid_signatures(
             False,
             f"Taille de la 2e signature invalide : {len(sigs[1])} (attendu : {ml_scheme.sig_size} pour {ml_scheme.name}).",
         )
-    if not verify_hybrid(bytes(pk_ed), bytes(pk_ml), header, sigs, ml_scheme):
+
+    def _report(name: str, valid: bool, seconds: float) -> None:
+        """Note le résultat réel d'une signature, calculé par verify_hybrid."""
+        if info is not None:
+            info[f"signature {name}"] = (
+                f"{'valide' if valid else 'INVALIDE'} en {duration_ms(seconds)}"
+            )
+
+    if info is not None:
+        info["évaluation"] = "les deux vérifications sont calculées, sans court-circuit"
+    if not verify_hybrid(bytes(pk_ed), bytes(pk_ml), header, sigs, ml_scheme, _report):
         return (
             False,
             f"Double signature hybride Ed25519 + {ml_scheme.name} invalide sur l'en-tête.",
         )
     return True, ""
+
+
+def _sig_sizes(sigs: list[bytes]) -> str:
+    """Nombre et tailles des signatures reçues, pour la trace."""
+    sizes = " + ".join(f"{len(sig)}" for sig in sigs) or "aucune"
+    return f"{len(sigs)} ({sizes} octets)"
+
+
+def _state_snapshot(
+    state_path: str | os.PathLike[str],
+    slot_path: str | os.PathLike[str],
+) -> dict[str, str]:
+    """Lit l'état et le slot pour l'affichage seulement (jamais utilisé pour décider)."""
+    try:
+        state = load_state(state_path)
+        version, min_epoch = str(state.version), str(state.min_epoch)
+    except ValueError as exc:
+        version = min_epoch = f"illisible ({exc})"
+    slot = Path(slot_path)
+    slot_text = preview(slot.read_bytes()) if slot.is_file() else "vide (aucun firmware installé)"
+    return {"compteur de version": version, "min_epoch": min_epoch, "slot": slot_text}
+
+
+def _refuse(
+    trace: TraceFn | None,
+    number: int,
+    name: str,
+    details: dict[str, str],
+    code: str,
+    message: str,
+    state_path: str | os.PathLike[str],
+    slot_path: str | os.PathLike[str],
+) -> tuple[bool, str, str]:
+    """Signale l'échec d'un contrôle à la trace (si fournie) et retourne le refus."""
+    if trace is not None:
+        trace(number, name, ECHEC, {**details, "code": code, "raison": message, "suite": NOT_EXECUTED})
+        trace(8, "État de l'objet après", INFO, _state_snapshot(state_path, slot_path))
+    return False, code, message
+
+
+POLICY_RULES: dict[str, str] = {
+    "hybrid": "la politique 'hybrid' n'accepte que les algorithmes hybrides",
+    "any": "la politique 'any' n'accepte que les signatures simples",
+}
 
 
 def boot(
@@ -172,17 +270,31 @@ def boot(
     slot_path: str | os.PathLike[str],
     policy: str = "hybrid",
     root_pk: tuple[bytes, bytes] | None = None,
+    trace: TraceFn | None = None,
 ) -> tuple[bool, str, str]:
     """Vérifie une image signée et l'installe si toutes les vérifications réussissent.
 
     Avec root_pk (pk_ed, pk_ml de la racine), un certificat fmt=2 est exigé et les
     signatures de l'image sont vérifiées avec les clés du certificat, pas avec pk.
+    trace (facultatif) est appelée à chaque étape avec (numéro, nom, résultat, détails) ;
+    elle ne change ni l'ordre des contrôles, ni les décisions, ni les écritures.
     """
+    if trace is not None:
+        trace(0, "État de l'objet avant", INFO, _state_snapshot(state_path, slot_path))
+
     # (1) Analyse stricte du format binaire
+    step = "Format de l'image"
+    details: dict[str, str] = {
+        "règle": "l'image doit suivre le format SBPQ : magic, fmt et alg connus, "
+        "tailles annoncées cohérentes, aucun octet en trop",
+        "taille reçue": (
+            f"{len(blob)} octets" if isinstance(blob, (bytes, bytearray)) else type(blob).__name__
+        ),
+    }
     try:
         parsed = unpack_image(blob)
     except FormatError as exc:
-        return False, E_FORMAT, exc.message
+        return _refuse(trace, 1, step, details, E_FORMAT, exc.message, state_path, slot_path)
 
     alg: int = parsed["alg"]
     fmt: int = parsed["fmt"]
@@ -192,87 +304,185 @@ def boot(
     sigs: list[bytes] = parsed["sigs"]
     version: int = parsed["version"]
 
+    if trace is not None:
+        details["en-tête lu"] = (
+            f"magic {header[:4]!r}, fmt {fmt}, alg {alg_label(alg)}, "
+            f"version {version}, size {parsed['size']}"
+        )
+        details["sha256 annoncé"] = expected_sha256.hex()
+        if parsed["cert"] is None:
+            details["certificat"] = "absent (fmt=1)"
+        details.update(layout_details(parsed["layout"]))
+        trace(1, step, OK, details)
+
     # (2) Politique d'algorithme autorisé
+    step = "Politique d'algorithme"
+    allowed = HYBRID_ML_SCHEMES if policy == "hybrid" else SINGLE_SCHEMES
+    details = {
+        "règle": POLICY_RULES.get(policy, "politique inconnue : toute image est refusée"),
+        "alg annoncé": alg_label(alg),
+        "algorithmes autorisés": (
+            ", ".join(alg_label(a) for a in allowed) if policy in POLICY_RULES else "aucun"
+        ),
+    }
     if policy == "hybrid":
         if alg not in HYBRID_ML_SCHEMES:
-            return (
-                False,
-                E_ALG,
+            return _refuse(
+                trace, 2, step, details, E_ALG,
                 f"Algorithme {alg} refusé par la politique 'hybrid' (attendu : 4 ou 5).",
+                state_path, slot_path,
             )
     elif policy == "any":
         if alg not in SINGLE_SCHEMES:
-            return (
-                False,
-                E_ALG,
+            return _refuse(
+                trace, 2, step, details, E_ALG,
                 f"Algorithme {alg} non autorisé par la politique 'any' (attendu : 1, 2 ou 3).",
+                state_path, slot_path,
             )
     else:
-        return False, E_ALG, f"Politique inconnue : {policy!r}."
+        return _refuse(
+            trace, 2, step, details, E_ALG, f"Politique inconnue : {policy!r}.", state_path, slot_path
+        )
+    if trace is not None:
+        trace(2, step, OK, details)
 
     # (3) Certificat : chaîne racine -> certificat -> clés de signature
+    step = "Certificat"
     state: DeviceState | None = None
     if root_pk is None:
+        details = {
+            "règle": "sans clé racine configurée, une image avec certificat (fmt=2) est refusée",
+            "clé racine": "aucune : clés de signature fournies directement",
+            "fmt de l'image": str(fmt),
+        }
         if fmt == FMT_WITH_CERT or parsed["cert"] is not None:
-            return (
-                False,
-                E_CERT,
+            return _refuse(
+                trace, 3, step, details, E_CERT,
                 "Image avec certificat (fmt=2) refusée : aucune clé publique racine configurée.",
+                state_path, slot_path,
             )
+        if trace is not None:
+            trace(3, step, OK, details)
     else:
+        details = {
+            "règle": "la racine doit avoir signé le certificat (Ed25519 et ML-DSA), son alg doit "
+            "être celui de l'en-tête et son epoch au moins égal à min_epoch",
+            "fmt de l'image": str(fmt),
+        }
         if fmt != FMT_WITH_CERT or parsed["cert"] is None:
-            return False, E_CERT, "Certificat requis (fmt=2) : image fmt=1 refusée."
+            return _refuse(
+                trace, 3, step, details, E_CERT,
+                "Certificat requis (fmt=2) : image fmt=1 refusée.", state_path, slot_path,
+            )
         if not isinstance(root_pk, (tuple, list)) or len(root_pk) != 2:
-            return False, E_CERT, "Clé publique racine attendue sous la forme (pk_ed, pk_ml)."
+            return _refuse(
+                trace, 3, step, details, E_CERT,
+                "Clé publique racine attendue sous la forme (pk_ed, pk_ml).", state_path, slot_path,
+            )
+        if trace is not None:
+            details["racine Ed25519"] = abbrev(root_pk[0])
+            details["racine ML-DSA"] = abbrev(root_pk[1])
+            details["certificat"] = f"{len(parsed['cert'])} octets"
+
+        def _root_report(name: str, valid: bool, seconds: float) -> None:
+            """Note le résultat réel d'une signature racine, calculé par verify_hybrid."""
+            details[f"signature racine {name}"] = (
+                f"{'valide' if valid else 'INVALIDE'} en {duration_ms(seconds)}"
+            )
+
+        t0 = perf_counter()
         try:
-            cert_info = verify_certificate(parsed["cert"], root_pk[0], root_pk[1])
+            cert_info = verify_certificate(
+                parsed["cert"], root_pk[0], root_pk[1], _root_report if trace is not None else None
+            )
         except RefusError as exc:
-            return False, E_CERT, exc.message
+            details["durée"] = duration_ms(perf_counter() - t0)
+            return _refuse(trace, 3, step, details, E_CERT, exc.message, state_path, slot_path)
+        details["durée"] = duration_ms(perf_counter() - t0)
+        details["alg du certificat / de l'en-tête"] = f"{cert_info['alg']} / {alg}"
         if cert_info["alg"] != alg:
-            return (
-                False,
-                E_CERT,
+            return _refuse(
+                trace, 3, step, details, E_CERT,
                 f"alg du certificat ({cert_info['alg']}) différent de l'alg de l'en-tête ({alg}).",
+                state_path, slot_path,
             )
         state = load_state(state_path)
+        details["epoch du certificat / min_epoch"] = f"{cert_info['epoch']} / {state.min_epoch}"
         if cert_info["epoch"] < state.min_epoch:
-            return (
-                False,
-                E_REVOKED,
+            return _refuse(
+                trace, 3, step, details, E_REVOKED,
                 f"Epoch du certificat ({cert_info['epoch']}) inférieur à min_epoch ({state.min_epoch}).",
+                state_path, slot_path,
             )
         pk = (cert_info["pk_ed"], cert_info["pk_ml"])
+        if trace is not None:
+            details["clés de signature"] = f"celles du certificat (key_id {cert_info['key_id']})"
+            trace(3, step, OK, details)
 
     # (4) Signature(s) sur l'en-tête de 46 octets
+    step = "Signatures sur l'en-tête"
+    details = {
+        "règle": "chaque signature exigée doit être valide sur les 46 octets de l'en-tête",
+        "message vérifié": f"les {len(header)} octets de l'en-tête (début {header[:8].hex(' ')})",
+    }
+    info = details if trace is not None else None
+    t0 = perf_counter()
     if alg in HYBRID_ML_SCHEMES:
-        sig_ok, sig_msg = _verify_hybrid_signatures(alg, pk, header, sigs)
+        sig_ok, sig_msg = _verify_hybrid_signatures(alg, pk, header, sigs, info)
     else:
-        sig_ok, sig_msg = _verify_single_signature(alg, pk, header, sigs)
+        sig_ok, sig_msg = _verify_single_signature(alg, pk, header, sigs, info)
+    details["durée"] = duration_ms(perf_counter() - t0)
     if not sig_ok:
-        return False, E_SIG, sig_msg
+        return _refuse(trace, 4, step, details, E_SIG, sig_msg, state_path, slot_path)
+    if trace is not None:
+        trace(4, step, OK, details)
 
     # (5) Vérification de l'empreinte SHA-256 du contenu
+    step = "Empreinte SHA-256 du contenu"
     actual_sha256 = hashlib.sha256(payload).digest()
+    details = {
+        "règle": "le SHA-256 recalculé du contenu doit être égal au champ sha256 de l'en-tête",
+        "contenu": preview(payload),
+        "sha256 de l'en-tête": expected_sha256.hex(),
+        "sha256 recalculé": actual_sha256.hex(),
+    }
     if actual_sha256 != expected_sha256:
-        return (
-            False,
-            E_HASH,
+        return _refuse(
+            trace, 5, step, details, E_HASH,
             "Le SHA-256 du contenu ne correspond pas au champ sha256 de l'en-tête.",
+            state_path, slot_path,
         )
+    if trace is not None:
+        trace(5, step, OK, details)
 
     # (6) Compteur anti-retour monotone
+    step = "Compteur anti-retour"
     if state is None:
         state = load_state(state_path)
+    details = {
+        "règle": "la version doit être strictement supérieure au compteur",
+        "version de l'image": str(version),
+        "compteur": str(state.version),
+    }
     if version <= state.version:
-        return (
-            False,
-            E_VERSION,
+        return _refuse(
+            trace, 6, step, details, E_VERSION,
             f"Version {version} inférieure ou égale au compteur actuel ({state.version}).",
+            state_path, slot_path,
         )
+    if trace is not None:
+        trace(6, step, OK, details)
 
     # (7) Installation atomique du contenu puis mise à jour du compteur
     _write_slot_atomic(Path(slot_path), payload)
     save_state(DeviceState(version=version, min_epoch=state.min_epoch), state_path)
+    if trace is not None:
+        trace(7, "Installation", OK, {
+            "règle": "écriture atomique du slot, puis du compteur (fichier temporaire puis remplacement)",
+            "slot écrit": preview(payload),
+            "nouveau compteur": str(version),
+        })
+        trace(8, "État de l'objet après", INFO, _state_snapshot(state_path, slot_path))
     return True, "", f"v{version}"
 
 
@@ -344,6 +554,11 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("any", "hybrid"),
         help="Politique d'algorithme accepté (défaut : hybrid).",
     )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Affiche chaque contrôle : règle, valeurs comparées, résultat, durée.",
+    )
     return parser
 
 
@@ -397,6 +612,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             slot_path=args.slot,
             policy=args.policy,
             root_pk=root_pk,
+            trace=console_trace() if args.verbose else None,
         )
     except ValueError as exc:
         print(f"REFUS : état de l'objet illisible ({exc}).")
