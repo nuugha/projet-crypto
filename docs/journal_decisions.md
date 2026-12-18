@@ -4,13 +4,13 @@ Une ligne par décision, datée. Les décisions qui changent une interface (form
 
 ## Décisions
 
-- 2026-12-17 — `sign_hybrid(sk_ed, sk_ml, msg, ml_scheme)` et `verify_hybrid(pk_ed, pk_ml, msg, sigs, ml_scheme)` prennent le paramètre `ml_scheme` du prompt de l'étape 5, plus précis que la section 8 du cahier des charges (qui l'omet).
+- 2026-12-17 — `sign_hybrid(sk_ed, sk_ml, msg, ml_scheme)` et `verify_hybrid(pk_ed, pk_ml, msg, sigs, ml_scheme)` prennent le paramètre `ml_scheme` de la spécification de l'étape 5, plus précis que la section 8 du cahier des charges (qui l'omet).
 - 2026-12-17 — Fichier d'état illisible (JSON invalide, clé manquante, valeur négative) : la ligne de commande du bootloader affiche `REFUS : état de l'objet illisible (...)` avec le code de sortie 1, sans code E_* (la liste des codes est fixée par le cahier ; E_FORMAT est réservé à l'image). Un fichier image introuvable reste `REFUS E_FORMAT`.
 - 2026-12-17 — Le signataire refuse une version strictement inférieure à la dernière publiée (`artifacts/published.json`) ; une version égale est acceptée, car le cahier dit seulement « inférieure ». Le bootloader refuse de toute façon une version inférieure ou égale au compteur.
 - 2026-12-17 — Étape 6 : `boot()` reçoit un paramètre `root_pk: tuple[bytes, bytes] | None = None`. Sans racine, une image fmt=2 reste refusée avec E_CERT.
 - 2026-12-17 — Étape 6 : `--pubkey` est facultatif quand `--root-pub` est donné (obligatoire sinon) ; `--apply-revocation <fichier>` s'utilise seul avec `--root-pub` et `--state`, sans `--image`.
 - 2026-12-17 — Étape 6 : un certificat porte toujours `pk_ed` et `pk_ml` ; un certificat dont l'alg n'est pas hybride (1, 2 ou 3) est refusé avec E_CERT.
-- 2026-12-17 — Étape 6 : `attacks/key_leak.py` suit le prompt (firmware malveillant v4 signé par A, refusé avec E_REVOKED après révocation) et non le cahier (section 9 : rejeu du firmware malveillant v3). `run()` retourne les 8 lignes affichées.
+- 2026-12-17 — Étape 6 : `attacks/key_leak.py` suit la spécification de l'étape (firmware malveillant v4 signé par A, refusé avec E_REVOKED après révocation) et non le cahier (section 9 : rejeu du firmware malveillant v3). `run()` retourne les 8 lignes affichées.
 
 - 2026-12-17 — Étape 6 : le niveau ML-DSA de la racine doit être celui de l'alg du certificat (racine 44 pour alg 4, racine 65 pour alg 5). `issue_certificate` lève ValueError sinon, et `verify_certificate` refuse avec E_CERT (refus par défaut d'un cas non prévu).
 - 2026-12-17 — Étape 6 : les signatures racine (certificats et révocations) passent par deux fonctions de `keys/root.py` : `sign_with_root(root_keys, msg)` et `verify_root_signed(blob, body_len, root_pk_ed, root_pk_ml)`. Elles imposent une longueur totale exacte et les tailles 64 puis 2420 ou 3309. `RootKeys(sk_ed, sk_ml, ml_scheme)` porte les clés privées de la racine ; son niveau se déduit de la taille de `ml.pub`.
@@ -18,7 +18,7 @@ Une ligne par décision, datée. Les décisions qui changent une interface (form
 - 2026-12-17 — Étape 6 : les tests T19 à T24 créent leurs fixtures de session dans chaque fichier (une racine et une clé de signature par fichier de test, pas par session), pour ne pas modifier conftest.py, qui appartient à l'étape 4.
 
 - 2026-12-17 — Étape 7 : bench/sizes.py mesure sur de vraies images de 1000 octets de contenu ; le surcoût avec certificat utilise une racine du même niveau (44 ou 65). bench/budget.py réutilise `sizes.measure_sizes()` (import `from sizes import ...`, valable quand on lance `python bench/budget.py`).
-- 2026-12-17 — Étape 7 : critère flash appliqué au pied de la lettre du prompt : clé publique de la configuration + surcoût d'image (avec certificat pour l'hybride) <= 16 Ko (1/8 d'un emplacement de 128 Ko). Constantes en tête de budget.py.
+- 2026-12-17 — Étape 7 : critère flash appliqué au pied de la lettre de la spécification de l'étape : clé publique de la configuration + surcoût d'image (avec certificat pour l'hybride) <= 16 Ko (1/8 d'un emplacement de 128 Ko). Constantes en tête de budget.py.
 - 2026-12-17 — Étape 7, sources RAM : les valeurs MLDSA44 (12644 octets) et MLDSA65 (15149 octets) de bench/sources.csv viennent de pqm4, implémentation m4f, opération de vérification, et comptent la pile + la clé publique + la signature. Source : benchmarks.md de la branche master de pqm4, consulté le 2026-12-17 (fichier susceptible d'évoluer). Le format de sources.csv ne change pas : cette précision est consignée ici.
 - 2026-12-17 — Étape 7 : les lignes ED25519 et hybrides de sources.csv, ainsi que la colonne temps, restent vides (« à confirmer ») : pqm4 ne publie ni Ed25519 ni de combinaison hybride, et aucun seuil de temps n'est fixé.
 - 2026-12-17 — Étape 8 : `load_root_pub` (keys/root.py) supprimé, car c'était du code mort ; le bootloader lit `ed.pub` et `ml.pub` lui-même.

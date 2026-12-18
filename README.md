@@ -72,6 +72,6 @@ naive/               version volontairement vulnérable (signe le contenu seul)
 attacks/             rollback_naive, rollback_fixed, downgrade_algorithm, key_leak
 bench/               sizes, timing, budget, sources.csv (chiffres pqm4), results/
 demo/run_demo.py     enchaîne les scénarios       tests/   pytest (T01 à T24 et plus)
-docs/                cahier des charges, prompts, journal des décisions    report/   rapport
+docs/                cahier des charges, journal des décisions    report/   rapport
 secrets/, artifacts/ générés, ignorés par Git      extensions/   lms, micropython, fleet (optionnel)
 ```
