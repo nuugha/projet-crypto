@@ -60,18 +60,3 @@ Sortie du bootloader : `ACCEPTÉ v<n>` (code 0) ou `REFUS <code> : <explication>
 | `E_HASH` | Le contenu ne correspond pas au SHA-256 de l'en-tête |
 | `E_VERSION` | Version inférieure ou égale au compteur |
 
-## Limites
-
-Python pur (dilithium-py), pas en temps constant ; les temps mesurés sur PC sont indicatifs. La révocation ne protège que les objets qui la reçoivent. Les autres limites sont dans `docs/journal_decisions.md`.
-
-## Arborescence
-
-```
-src/secureboot_pq/   image_format, errors, device_state, signer, bootloader, crypto/ (ed25519, mldsa, hybrid), keys/ (root, certificate, revocation)
-naive/               version volontairement vulnérable (signe le contenu seul)
-attacks/             rollback_naive, rollback_fixed, downgrade_algorithm, key_leak
-bench/               sizes, timing, budget, sources.csv (chiffres pqm4), results/
-demo/run_demo.py     enchaîne les scénarios       tests/   pytest (T01 à T24 et plus)
-docs/                cahier des charges, journal des décisions    report/   rapport
-secrets/, artifacts/ générés, ignorés par Git      extensions/   lms, micropython, fleet (optionnel)
-```
